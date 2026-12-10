@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+engines/bin/
+pipeline/bin/
+data/selfplay.bin
+data/*_candidate.nnue
+*.log
+.DS_Store

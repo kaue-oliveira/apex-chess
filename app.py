@@ -1,0 +1,497 @@
+"""Interactive Chess Arena Server — Exact MIP Solver + Titan-AB v2 + Valkyrie-X v2.
+
+Run with:
+    .venv/bin/python app.py
+Then open http://127.0.0.1:8765 in your browser.
+"""
+
+from __future__ import annotations
+
+import argparse
+import atexit
+import json
+import mimetypes
+import os
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
+
+import chess
+
+from engines.manager import ENGINE_CATALOG, EngineManager
+
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(ROOT_DIR, "static")
+
+PRESET_POSITIONS = [
+    {
+        "id": "startpos",
+        "name": "Posição Inicial Padrão",
+        "fen": chess.STARTING_FEN,
+        "note": "Partida completa a partir da posição inicial.",
+    },
+    {
+        "id": "scholars_mate",
+        "name": "Mate do Pastor (M1 — Teste MIP)",
+        "fen": "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4",
+        "note": "Brancas jogam e dão mate em 1 (Qxf7#). MIP prova em T=1.",
+    },
+    {
+        "id": "mate_in_2",
+        "name": "Mate Forçado em 2 (T=3 — Teste MIP)",
+        "fen": "6bk/7p/5K2/8/8/8/8/1Q6 w - - 0 1",
+        "note": "Múltiplas defesas das Pretas e iscas cooperativas; MIP prova o mate forçado em T=3.",
+    },
+    {
+        "id": "stalemate_draw",
+        "name": "Afogamento / Empate Forçado (Teste MIP)",
+        "fen": "7k/7P/8/6K1/8/8/8/8 w - - 0 1",
+        "note": "Todas as linhas terminam em empate exato (L=0, U=0).",
+    },
+    {
+        "id": "wac001",
+        "name": "Sacrifício de Dama (WAC.001)",
+        "fen": "2rr3k/pp3pp1/1nnqbN1p/3pN3/2pP4/2P3Q1/PPB4P/R4RK1 w - - 0 1",
+        "note": "Brancas jogam 1.Qg6!! forçando mate inevitável.",
+    },
+    {
+        "id": "philidor_smothered",
+        "name": "Mate Sufocado em 4 (Philidor)",
+        "fen": "r4r1k/6pp/8/6N1/8/1Q6/8/7K w - - 0 1",
+        "note": "1.Nf7+ Kg8 2.Nh6+ Kh8 3.Qg8+ Rxg8 4.Nf7#!",
+    },
+    {
+        "id": "kpk_opposition",
+        "name": "Final Rei+Peão vs Rei (Bitbase KPK)",
+        "fen": "8/3k4/8/8/3PK3/8/8/8 w - - 0 1",
+        "note": "Oposição exata: 1.Ke5! ou 1.Kd5! vence; 1.d5?? empata.",
+    },
+]
+
+TERMINATION_PT = {
+    chess.Termination.CHECKMATE: "Xeque-mate",
+    chess.Termination.STALEMATE: "Empate por Afogamento",
+    chess.Termination.INSUFFICIENT_MATERIAL: "Empate por Material Insuficiente",
+    chess.Termination.SEVENTYFIVE_MOVES: "Empate pela Regra dos 75 Lances (FIDE)",
+    chess.Termination.FIVEFOLD_REPETITION: "Empate por Repetição Quíntupla (FIDE)",
+    chess.Termination.FIFTY_MOVES: "Empate pela Regra dos 50 Lances",
+    chess.Termination.THREEFOLD_REPETITION: "Empate por Repetição Tripla",
+}
+
+
+class GameSession:
+    """Thread-safe chess game state (no clock limit for human player)."""
+
+    def __init__(self, engine_manager: EngineManager):
+        self.engine_manager = engine_manager
+        self.lock = threading.Lock()
+        self.game_id = 0
+        self.initial_fen = chess.STARTING_FEN
+        self.board = chess.Board()
+        self.mode = "human_white"  # human_white | human_black | ai_vs_ai | human_vs_human
+        self.white_player = "human"  # human | mip | titan | valkyrie
+        self.black_player = "valkyrie"
+        self.white_time = 2.0  # seconds per AI move
+        self.black_time = 2.0  # seconds per AI move
+        self.moves_uci: List[str] = []
+        self.moves_san: List[str] = []
+        self.last_ai_info: Optional[Dict[str, Any]] = None
+        self.last_eval_white_cp: Optional[int] = 0
+        self.last_eval_label: str = "0.00"
+        self.ai_thinking = False
+        self.started = False
+
+    def new_game(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        mode = cfg.get("mode", "human_white")
+        fen = (cfg.get("fen") or chess.STARTING_FEN).strip()
+        try:
+            test_board = chess.Board(fen)
+            if not test_board.is_valid():
+                raise ValueError("Posição FEN inválida (verifique reis e xeque).")
+        except Exception as exc:
+            raise ValueError(f"FEN inválido: {exc}") from exc
+
+        white_engine = cfg.get("white_engine", "titan")
+        black_engine = cfg.get("black_engine", "valkyrie")
+        white_time = max(0.1, min(300.0, float(cfg.get("white_time", 2.0))))
+        black_time = max(0.1, min(300.0, float(cfg.get("black_time", 2.0))))
+
+        if mode == "human_white":
+            wp, bp = "human", black_engine
+        elif mode == "human_black":
+            wp, bp = white_engine, "human"
+        elif mode == "ai_vs_ai":
+            wp, bp = white_engine, black_engine
+        elif mode == "human_vs_human":
+            wp, bp = "human", "human"
+        else:
+            raise ValueError(f"Modo desconhecido: {mode}")
+
+        for p in (wp, bp):
+            if p != "human" and p not in ENGINE_CATALOG:
+                raise ValueError(f"Engine desconhecida: {p}")
+
+        with self.lock:
+            self.game_id += 1
+            self.initial_fen = fen
+            self.board = chess.Board(fen)
+            self.mode = mode
+            self.white_player = wp
+            self.black_player = bp
+            self.white_time = white_time
+            self.black_time = black_time
+            self.moves_uci = []
+            self.moves_san = []
+            self.last_ai_info = None
+            self.last_eval_white_cp = 0
+            self.last_eval_label = "0.00"
+            self.ai_thinking = False
+            self.started = True
+
+        self.engine_manager.reset_for_new_game()
+        return self.snapshot()
+
+    def _current_player(self) -> str:
+        return self.white_player if self.board.turn == chess.WHITE else self.black_player
+
+    def _captured_pieces(self) -> Dict[str, List[str]]:
+        start_counts = {
+            "P": 8, "N": 2, "B": 2, "R": 2, "Q": 1,
+            "p": 8, "n": 2, "b": 2, "r": 2, "q": 1,
+        }
+        cur_counts = {k: 0 for k in start_counts}
+        for sq in chess.SQUARES:
+            p = self.board.piece_at(sq)
+            if p and p.symbol() in cur_counts:
+                cur_counts[p.symbol()] += 1
+        # Pieces captured by White are missing Black pieces, and vice-versa
+        by_white: List[str] = []
+        by_black: List[str] = []
+        for sym in ["q", "r", "b", "n", "p"]:
+            missing = max(0, start_counts[sym] - cur_counts[sym])
+            by_white.extend([sym] * missing)
+        for sym in ["Q", "R", "B", "N", "P"]:
+            missing = max(0, start_counts[sym] - cur_counts[sym])
+            by_black.extend([sym] * missing)
+        return {"by_white": by_white, "by_black": by_black}
+
+    def snapshot(self) -> Dict[str, Any]:
+        with self.lock:
+            outcome = self.board.outcome(claim_draw=True)
+            is_over = outcome is not None
+            game_over_info = None
+            if outcome is not None:
+                if outcome.winner is None:
+                    winner_text = "Empate (½ - ½)"
+                elif outcome.winner == chess.WHITE:
+                    winner_text = "Vitória das Brancas (1 - 0)"
+                else:
+                    winner_text = "Vitória das Pretas (0 - 1)"
+                reason = TERMINATION_PT.get(outcome.termination, str(outcome.termination.name))
+                game_over_info = {
+                    "result": outcome.result(),
+                    "winner": "white" if outcome.winner is True else ("black" if outcome.winner is False else "draw"),
+                    "winner_text": winner_text,
+                    "reason": reason,
+                }
+
+            legal_moves = [m.uci() for m in self.board.legal_moves] if not is_over else []
+            check_sq = None
+            if self.board.is_check():
+                ksq = self.board.king(self.board.turn)
+                if ksq is not None:
+                    check_sq = chess.square_name(ksq)
+
+            last_move = None
+            if self.moves_uci:
+                lm = self.moves_uci[-1]
+                last_move = {"uci": lm, "from": lm[:2], "to": lm[2:4]}
+
+            return {
+                "game_id": self.game_id,
+                "started": self.started,
+                "mode": self.mode,
+                "fen": self.board.fen(),
+                "initial_fen": self.initial_fen,
+                "turn": "white" if self.board.turn == chess.WHITE else "black",
+                "white_player": self.white_player,
+                "black_player": self.black_player,
+                "white_time": self.white_time,
+                "black_time": self.black_time,
+                "current_player": self._current_player(),
+                "is_ai_turn": (not is_over) and (self._current_player() != "human"),
+                "ai_thinking": self.ai_thinking,
+                "legal_moves": legal_moves,
+                "moves_uci": list(self.moves_uci),
+                "moves_san": list(self.moves_san),
+                "last_move": last_move,
+                "in_check": self.board.is_check(),
+                "check_square": check_sq,
+                "is_game_over": is_over,
+                "game_over": game_over_info,
+                "captured": self._captured_pieces(),
+                "last_ai_info": self.last_ai_info,
+                "eval_white_cp": self.last_eval_white_cp,
+                "eval_label": self.last_eval_label,
+                "fullmove_number": self.board.fullmove_number,
+                "halfmove_clock": self.board.halfmove_clock,
+            }
+
+    def apply_human_move(self, uci: str) -> Dict[str, Any]:
+        with self.lock:
+            if self.board.is_game_over(claim_draw=True):
+                raise ValueError("A partida já terminou.")
+            if self._current_player() != "human":
+                raise ValueError("Não é a vez do jogador humano.")
+            mv = chess.Move.from_uci(uci)
+            if mv not in self.board.legal_moves:
+                raise ValueError(f"Lance ilegal: {uci}")
+            san = self.board.san(mv)
+            self.board.push(mv)
+            self.moves_uci.append(uci)
+            self.moves_san.append(san)
+        return self.snapshot()
+
+    def undo(self) -> Dict[str, Any]:
+        with self.lock:
+            if not self.moves_uci:
+                return self.snapshot()
+            self.game_id += 1
+            # In human vs AI, undo back to human's turn (up to 2 plies)
+            steps = 1
+            if self.mode in ("human_white", "human_black"):
+                human_color = chess.WHITE if self.mode == "human_white" else chess.BLACK
+                if self.board.turn == human_color and len(self.moves_uci) >= 2:
+                    steps = 2
+            for _ in range(min(steps, len(self.moves_uci))):
+                self.board.pop()
+                self.moves_uci.pop()
+                self.moves_san.pop()
+            self.last_ai_info = None
+            self.ai_thinking = False
+        return self.snapshot()
+
+    def compute_and_apply_ai_move(self, expected_game_id: Optional[int] = None) -> Dict[str, Any]:
+        with self.lock:
+            if expected_game_id is not None and expected_game_id != self.game_id:
+                return self.snapshot()
+            if self.board.is_game_over(claim_draw=True):
+                return self.snapshot()
+            player = self._current_player()
+            if player == "human":
+                return self.snapshot()
+            if self.ai_thinking:
+                raise ValueError("IA já está pensando no lance atual.")
+
+            gid = self.game_id
+            turn = self.board.turn
+            side_slot = "white" if turn == chess.WHITE else "black"
+            time_limit = self.white_time if turn == chess.WHITE else self.black_time
+            init_fen = self.initial_fen
+            cur_fen = self.board.fen()
+            hist = list(self.moves_uci)
+            self.ai_thinking = True
+
+        try:
+            ai_res = self.engine_manager.compute_move(
+                engine_id=player,
+                side_slot=side_slot,
+                initial_fen=init_fen,
+                current_fen=cur_fen,
+                move_history_uci=hist,
+                time_limit_s=time_limit,
+            )
+        finally:
+            with self.lock:
+                if self.game_id == gid:
+                    self.ai_thinking = False
+
+        with self.lock:
+            # Ignore stale result if game was reset/undone while engine was thinking
+            if self.game_id != gid:
+                return self.snapshot()
+
+            best_uci = ai_res.get("best_move_uci")
+            if best_uci:
+                mv = chess.Move.from_uci(best_uci)
+                if mv not in self.board.legal_moves:
+                    # Extreme fallback: first legal move
+                    mv = next(iter(self.board.legal_moves))
+                    best_uci = mv.uci()
+                    ai_res["best_move_uci"] = best_uci
+
+                san = self.board.san(mv)
+                ai_res["best_move_san"] = san
+                ai_res["played_by"] = side_slot
+                self.board.push(mv)
+                self.moves_uci.append(best_uci)
+                self.moves_san.append(san)
+                self.last_ai_info = ai_res
+
+                # Update evaluation bar from White's perspective
+                if ai_res["engine_type"] == "uci" or (
+                    ai_res["engine_type"] == "mip_apex" and ai_res.get("decided_by") == "MIP_PRUNED_NNUE_SEARCH"
+                ):
+                    sign = 1 if turn == chess.WHITE else -1
+                    stype = ai_res.get("score_type", "cp")
+                    sval = int(ai_res.get("score_value", 0)) * sign
+                    if stype == "mate":
+                        self.last_eval_white_cp = 10000 if sval > 0 else -10000
+                        self.last_eval_label = f"M{abs(sval)}" if sval > 0 else f"-M{abs(sval)}"
+                    else:
+                        self.last_eval_white_cp = sval
+                        self.last_eval_label = f"{sval / 100.0:+.2f}"
+                else:
+                    # Exact MIP solver bounds -> exact bar
+                    st = ai_res.get("status", "TIME_LIMIT_REACHED")
+                    sign = 1 if turn == chess.WHITE else -1
+                    if st == "PROVEN_WIN":
+                        self.last_eval_white_cp = 10000 * sign
+                        self.last_eval_label = "VITÓRIA" if sign > 0 else "-VITÓRIA"
+                    elif st == "PROVEN_LOSS":
+                        self.last_eval_white_cp = -10000 * sign
+                        self.last_eval_label = "DERROTA" if sign > 0 else "+VITÓRIA"
+                    elif st == "PROVEN_DRAW":
+                        self.last_eval_white_cp = 0
+                        self.last_eval_label = "EMPATE 0"
+                    else:
+                        self.last_eval_label = f"T={ai_res.get('max_depth_completed', 0)}"
+
+        return self.snapshot()
+
+
+ENGINE_MGR: Optional[EngineManager] = None
+SESSION: Optional[GameSession] = None
+
+
+class ChessHTTPHandler(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:
+        # Quiet clean server logging (suppress static asset spam)
+        if args and str(args[0]).startswith(("POST ", "GET /api/")):
+            super().log_message(format, *args)
+
+    def _send_json(self, payload: Any, status: int = 200):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json(self) -> Dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length)
+        return json.loads(raw.decode("utf-8"))
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        if path == "/api/config":
+            engines_public = [
+                {k: v for k, v in meta.items() if k not in ("binary", "nnue")}
+                for meta in ENGINE_CATALOG.values()
+            ]
+            self._send_json({
+                "engines": engines_public,
+                "presets": PRESET_POSITIONS,
+            })
+            return
+
+        if path == "/api/state":
+            assert SESSION is not None
+            self._send_json(SESSION.snapshot())
+            return
+
+        # Serve static files
+        if path == "/":
+            rel = "index.html"
+        else:
+            rel = path.lstrip("/")
+        full_path = os.path.normpath(os.path.join(STATIC_DIR, rel))
+        if not full_path.startswith(STATIC_DIR) or not os.path.isfile(full_path):
+            self.send_error(404, "Not Found")
+            return
+
+        ctype, _ = mimetypes.guess_type(full_path)
+        if not ctype:
+            ctype = "application/octet-stream"
+        with open(full_path, "rb") as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        assert SESSION is not None
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        try:
+            body = self._read_json()
+            if path == "/api/new_game":
+                snap = SESSION.new_game(body)
+                self._send_json(snap)
+            elif path == "/api/human_move":
+                uci = body.get("uci", "")
+                snap = SESSION.apply_human_move(uci)
+                self._send_json(snap)
+            elif path == "/api/ai_move":
+                gid = body.get("game_id")
+                snap = SESSION.compute_and_apply_ai_move(expected_game_id=gid)
+                self._send_json(snap)
+            elif path == "/api/undo":
+                snap = SESSION.undo()
+                self._send_json(snap)
+            else:
+                self._send_json({"error": "Endpoint não encontrado"}, status=404)
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=400)
+        except Exception as exc:
+            self._send_json({"error": f"Erro interno: {exc}"}, status=500)
+
+
+def main():
+    global ENGINE_MGR, SESSION
+    parser = argparse.ArgumentParser(description="Arena de Xadrez — MIP-Apex v3 · Titan-AB v3 · Valkyrie-X v3")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--threads", type=int, default=None, help="Threads por engine C++ (padrão: auto-detectado)")
+    parser.add_argument("--no-browser", action="store_true", help="Não abrir navegador automaticamente")
+    args = parser.parse_args()
+
+    ENGINE_MGR = EngineManager(threads_per_engine=args.threads)
+    SESSION = GameSession(ENGINE_MGR)
+    atexit.register(ENGINE_MGR.close_all)
+
+    server = ThreadingHTTPServer((args.host, args.port), ChessHTTPHandler)
+    url = f"http://{args.host}:{args.port}"
+    print(f"\n==============================================================")
+    print(f"  ARENA DE XADREZ — MIP-APEX v3 · TITAN-AB v3 · VALKYRIE-X v3")
+    print(f"  Servidor rodando em: {url}")
+    print(f"  Threads C++ Lazy-SMP: {ENGINE_MGR.threads} (auto-adaptável)")
+    print(f"  Pressione Ctrl+C para encerrar.")
+    print(f"==============================================================\n")
+
+    if not args.no_browser:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nEncerrando servidor e engines...")
+    finally:
+        server.server_close()
+        ENGINE_MGR.close_all()
+
+
+if __name__ == "__main__":
+    main()
