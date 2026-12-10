@@ -21,6 +21,7 @@ DATAGEN_BIN = os.path.join(ROOT, "pipeline", "bin", "datagen")
 TRAIN_BIN = os.path.join(ROOT, "pipeline", "bin", "train_nnue")
 VALKYRIE_BIN = os.path.join(ROOT, "engines", "bin", "valkyrie_x")
 TITAN_BIN = os.path.join(ROOT, "engines", "bin", "titan_ab")
+TAL_BIN = os.path.join(ROOT, "engines", "bin", "tal_romantic")
 DATA_DIR = os.path.join(ROOT, "data")
 
 
@@ -44,6 +45,7 @@ def main():
     selfplay_path = os.path.join(DATA_DIR, "selfplay.bin")
     valkyrie_nnue = os.path.join(DATA_DIR, "valkyrie.nnue")
     titan_nnue = os.path.join(DATA_DIR, "titan.nnue")
+    tal_nnue = os.path.join(DATA_DIR, "tal.nnue")
 
     if not (os.path.exists(DATAGEN_BIN) and os.path.exists(TRAIN_BIN)):
         run_cmd([os.path.join(ROOT, "build_engines.sh")])
@@ -96,17 +98,34 @@ def main():
             tt_cmd += ["--init", titan_nnue, "--lr", "0.002"]
         run_cmd(tt_cmd)
 
+        # 3b. Train Tal-Romantic candidate NNUE (win-seeking WDL blend 0.50!)
+        cand_r = os.path.join(DATA_DIR, "tal_candidate.nnue")
+        tr_cmd = [
+            TRAIN_BIN,
+            "--data", selfplay_path,
+            "--out", cand_r,
+            "--epochs", str(args.epochs),
+            "--threads", str(args.threads),
+            "--wdl", "0.50",
+            "--seed", str(1960 + gen),
+        ]
+        if os.path.exists(tal_nnue):
+            tr_cmd += ["--init", tal_nnue, "--lr", "0.002"]
+        run_cmd(tr_cmd)
+
         # 4. Promote (if first gen, promote directly; otherwise run Arena verification!)
         if not os.path.exists(valkyrie_nnue) or args.arena_pairs <= 0:
             shutil.move(cand_v, valkyrie_nnue)
             shutil.move(cand_t, titan_nnue)
-            print("[pipeline] Promoted initial NNUE weights -> data/valkyrie.nnue & data/titan.nnue")
+            shutil.move(cand_r, tal_nnue)
+            print("[pipeline] Promoted initial NNUE weights -> data/{valkyrie,titan,tal}.nnue")
         else:
             from pipeline.arena import UCIRunner, run_match
             a_threads = max(1, min(4, args.threads // 2))
             for label, binary, cand, prod in [
                 ("Valkyrie-X", VALKYRIE_BIN, cand_v, valkyrie_nnue),
                 ("Titan-AB", TITAN_BIN, cand_t, titan_nnue),
+                ("Tal-Romantic", TAL_BIN, cand_r, tal_nnue),
             ]:
                 if not os.path.exists(binary):
                     shutil.move(cand, prod)

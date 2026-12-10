@@ -57,6 +57,21 @@ ENGINE_CATALOG = {
         "binary": os.path.join(BIN_DIR, "valkyrie_x"),
         "nnue": os.path.join(DATA_DIR, "valkyrie.nnue"),
     },
+    "tal": {
+        "id": "tal",
+        "name": "Tal-Romantic v3 (C++ NNUE · Xadrez Romântico)",
+        "short_name": "Tal-Romantic v3",
+        "tagline": "Gambitos · Sacrifícios · Caça ao Rei · Anti-Empate · SCReLU NNUE",
+        "description": (
+            "Inspirada em Mikhail Tal e Paul Morphy (100% C++ na mão): repertório romântico "
+            "(Gambito do Rei, Evans, Dinamarquês, Fried Liver, Smith-Morra, Benko, Marshall), "
+            "contempt anti-empate, proteção de sacrifícios na zona do rei, tempestade de peões "
+            "em roques opostos e busca profunda SCReLU NNUE + 4-Ply ContHist + Singular Ext."
+        ),
+        "type": "uci",
+        "binary": os.path.join(BIN_DIR, "tal_romantic"),
+        "nnue": os.path.join(DATA_DIR, "tal.nnue"),
+    },
     "mip": {
         "id": "mip",
         "name": "Solver MIP Exato Puro (Zero Heurísticas · .md)",

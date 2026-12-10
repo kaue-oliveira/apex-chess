@@ -52,7 +52,7 @@ def main():
             with urllib.request.urlopen(BASE + asset, timeout=5) as r:
                 assert r.status == 200 and len(r.read()) > 500
         engine_ids = [e["id"] for e in cfg["engines"]]
-        assert engine_ids == ["mip_apex", "titan", "valkyrie", "mip"], f"Unexpected engines: {engine_ids}"
+        assert engine_ids == ["mip_apex", "titan", "valkyrie", "tal", "mip"], f"Unexpected engines: {engine_ids}"
         print("[PASS] Static assets & /api/config verified:", engine_ids)
 
         # 2. Human White vs Valkyrie-X v3 (NNUE, custom black_time=0.4s)
@@ -118,7 +118,18 @@ def main():
         assert st["last_ai_info"]["nnue_loaded"] is True
         print(f"[PASS] MIP-Apex v3 Startpos: 1.{st['moves_san'][0]} (MIP T={st['last_ai_info']['max_depth_completed']}, NNUE d={st['last_ai_info']['depth']})")
 
-        # 7. Pure Exact MIP (.md mode) still works cleanly
+        # 7. Tal-Romantic v3 (NNUE + Romantic Gambit Book + King-Hunt)
+        st = api_post("/api/new_game", {
+            "mode": "human_black",
+            "white_engine": "tal",
+            "white_time": 0.4,
+        })
+        st = api_post("/api/ai_move", {"game_id": st["game_id"]})
+        assert st["last_ai_info"]["engine_id"] == "tal"
+        assert st["last_ai_info"]["nnue_loaded"] is True
+        print(f"[PASS] Tal-Romantic v3(W): 1.{st['moves_san'][0]} (nnue={st['last_ai_info']['nnue_loaded']})")
+
+        # 8. Pure Exact MIP (.md mode) still works cleanly
         st = api_post("/api/new_game", {
             "mode": "ai_vs_ai",
             "white_engine": "mip",
@@ -131,6 +142,17 @@ def main():
         assert st["last_ai_info"]["status"] == "PROVEN_WIN"
         assert st["last_ai_info"]["best_move_uci"] == "c6c7"
         print(f"[PASS] Pure Exact MIP (.md) M2: {st['last_ai_info']['best_move_san']} T={st['last_ai_info']['max_depth_completed']}")
+
+        # 9. Threefold repetition rule: NOT over at 2x (can decline!), ends cleanly in draw at 3x!
+        st = api_post("/api/new_game", {"mode": "human_vs_human"})
+        for u in ["g1f3", "g8f6", "f3g1", "f6g8", "g1f3", "g8f6", "f3g1"]:
+            st = api_post("/api/human_move", {"uci": u})
+            assert not st["is_game_over"], f"Should NOT be over prematurely after {u}"
+        # 8th ply (f6g8) reaches starting position for the 3rd time -> draw!
+        st = api_post("/api/human_move", {"uci": "f6g8"})
+        assert st["is_game_over"] and st["game_over"]["winner"] == "draw"
+        assert "Repetição Tripla" in st["game_over"]["reason"]
+        print(f"[PASS] Threefold Repetition rule verified: {st['game_over']['reason']}")
 
         print("\nALL END-TO-END SERVER TESTS PASSED!")
     finally:

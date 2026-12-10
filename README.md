@@ -3,9 +3,10 @@
 **ApexChess** é uma plataforma completa, portável e 100% independente de xadrez de alto desempenho contendo:
 
 1. **Solver MIP Exato (`HiGHS`)** — Implementação matemática exata via Programação Inteira Mista (MIP) com execução *Anytime*, aprofundamento iterativo por horizonte $T$, limitantes exatos $[L_a, U_a] \in [-1, +1]$ e modo **100% Zero Heurísticas** (validado bit-a-bit contra oráculo Minimax exato em 16/16 posições) além do modo **MIP-Apex v3** (provas exatas HiGHS + poda de blunders + busca profunda SCReLU NNUE sobre os lances seguros).
-2. **Duas Engines de Xadrez C++ feitas 100% na mão do zero (sem importar nenhuma engine externa):**
+2. **Três Engines de Xadrez C++ feitas 100% na mão do zero (sem importar nenhuma engine externa):**
    - **Titan-AB v3** (Posicional · AVX2 SCReLU NNUE · Lazy-SMP · Dual Correction History · ProbCut · Singular Extensions · Bitbase KPK retrógrada exata).
    - **Valkyrie-X v3** (Tática Extrema · AVX2 SCReLU NNUE · 4-Ply Continuation History · Triple Correction History · Singular/Double/Multi-Cut/Negative Extensions · LMR Deeper Re-search · Avaliação de Ameaças, Xeques Seguros, Espaço e KBNK/KPK exatos).
+   - **Tal-Romantic v3** (Xadrez Romântico Criativo · inspirada em Mikhail Tal e Paul Morphy · Repertório de Gambitos: Rei, Evans, Dinamarquês, Fried Liver, Smith-Morra, Benko, Marshall · Contempt anti-empate · Proteção de sacrifícios na zona do rei · Tempestade de peões em roques opostos · SCReLU NNUE orientada à vitória `wdl=0.50`).
 3. **Pipeline Próprio de Self-Play + Treinamento NNUE em C++ Multi-Thread (`pipeline/`):**
    - Gerador de dados de auto-jogo em C++ (`datagen.cpp`) rodando em todos os núcleos da CPU (~3.000+ posições filtradas/seg).
    - Treinador de rede neural SCReLU NNUE `(768 → 256) × 2 → 1` escrito 100% à mão em C++ (`train_nnue.cpp`) com AdamW, Cosine Annealing e quantização exata `int16` AVX2 (~700.000 posições/seg em 16 cores).
@@ -85,16 +86,18 @@ Para rodar uma partida direta de benchmark entre duas engines/pesos:
 ├── requirements.txt           # python-chess, highspy
 ├── data/
 │   ├── titan.nnue             # Pesos SCReLU NNUE quantizados (Titan-AB v3)
-│   └── valkyrie.nnue          # Pesos SCReLU NNUE quantizados (Valkyrie-X v3)
+│   ├── valkyrie.nnue          # Pesos SCReLU NNUE quantizados (Valkyrie-X v3)
+│   └── tal.nnue               # Pesos SCReLU NNUE quantizados (Tal-Romantic v3)
 ├── engines/
 │   ├── mip_solver.py          # Solver MIP Exato Anytime (HiGHS, Zero Heurísticas)
-│   ├── manager.py             # Orquestrador (MIP-Apex v3, MIP Puro, Titan-AB, Valkyrie-X)
+│   ├── manager.py             # Orquestrador (MIP-Apex, Titan-AB, Valkyrie-X, Tal-Romantic, MIP Puro)
 │   └── cpp/
 │       ├── chess_core.hpp     # Bitboards 64-bit, BMI2 PEXT + fallback, SEE, Perft, Bitbase KPK
 │       ├── nnue.hpp           # Rede Neural AVX2 SCReLU (768->256)x2->1 incremental
-│       ├── opening_book.hpp   # Livro de aberturas GM embutido (zero arquivos externos)
+│       ├── opening_book.hpp   # Livros de aberturas GM & Romântico embutidos
 │       ├── titan_ab.cpp       # Engine Titan-AB v3 (Posicional + NNUE)
-│       └── valkyrie_x.cpp     # Engine Valkyrie-X v3 (Tática + NNUE)
+│       ├── valkyrie_x.cpp     # Engine Valkyrie-X v3 (Tática + NNUE)
+│       └── tal_romantic.cpp   # Engine Tal-Romantic v3 (Romântica/Sacrifícios + NNUE)
 ├── pipeline/
 │   ├── datagen.cpp            # Gerador multi-thread de self-play em C++
 │   ├── train_nnue.cpp         # Treinador multi-thread AdamW SCReLU NNUE em C++

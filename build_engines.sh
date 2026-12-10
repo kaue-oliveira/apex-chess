@@ -32,16 +32,19 @@ rm -f /tmp/.xadrez_lto_test
 COMMON_FLAGS="-O3 $ARCH_FLAGS $LTO_FLAGS -pthread -std=c++20 -Wall -Wextra"
 echo "Compilando com $CXX ($COMMON_FLAGS)..."
 
-echo "  [1/4] engines/bin/titan_ab"
+echo "  [1/5] engines/bin/titan_ab"
 $CXX $COMMON_FLAGS -o engines/bin/titan_ab engines/cpp/titan_ab.cpp
 
-echo "  [2/4] engines/bin/valkyrie_x"
+echo "  [2/5] engines/bin/valkyrie_x"
 $CXX $COMMON_FLAGS -o engines/bin/valkyrie_x engines/cpp/valkyrie_x.cpp
 
-echo "  [3/4] pipeline/bin/datagen"
+echo "  [3/5] engines/bin/tal_romantic"
+$CXX $COMMON_FLAGS -o engines/bin/tal_romantic engines/cpp/tal_romantic.cpp
+
+echo "  [4/5] pipeline/bin/datagen"
 $CXX $COMMON_FLAGS -o pipeline/bin/datagen pipeline/datagen.cpp
 
-echo "  [4/4] pipeline/bin/train_nnue"
+echo "  [5/5] pipeline/bin/train_nnue"
 $CXX $COMMON_FLAGS -o pipeline/bin/train_nnue pipeline/train_nnue.cpp
 
 echo "Todas as engines e ferramentas do pipeline compiladas com sucesso!"

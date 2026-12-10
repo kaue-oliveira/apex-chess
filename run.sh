@@ -13,11 +13,12 @@ fi
 
 # 2. Auto-compile C++ engines if missing or incompatible with this machine's CPU (e.g. moved to another PC)
 need_build=0
-if [ ! -x engines/bin/titan_ab ] || [ ! -x engines/bin/valkyrie_x ]; then
+if [ ! -x engines/bin/titan_ab ] || [ ! -x engines/bin/valkyrie_x ] || [ ! -x engines/bin/tal_romantic ]; then
   need_build=1
 else
   if ! (printf "quit\n" | ./engines/bin/titan_ab >/dev/null 2>&1) || \
-     ! (printf "quit\n" | ./engines/bin/valkyrie_x >/dev/null 2>&1); then
+     ! (printf "quit\n" | ./engines/bin/valkyrie_x >/dev/null 2>&1) || \
+     ! (printf "quit\n" | ./engines/bin/tal_romantic >/dev/null 2>&1); then
     echo "CPU diferente detectada — recompilando engines nativamente para esta máquina..."
     need_build=1
   fi

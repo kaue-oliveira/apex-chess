@@ -178,25 +178,50 @@ class GameSession:
             by_black.extend([sym] * missing)
         return {"by_white": by_white, "by_black": by_black}
 
+    def _exact_game_over(self) -> Optional[Dict[str, Any]]:
+        """Check exact FIDE game termination on the actual board state.
+
+        Unlike python-chess's `outcome(claim_draw=True)` (which prematurely ends
+        the game one ply early when a repeating move merely exists), this allows
+        players and AIs to freely accept OR decline a repetition, ending in
+        Threefold Repetition Draw only once the 3rd occurrence is actually
+        reached on the board (`is_repetition(3)`).
+        """
+        outcome = self.board.outcome(claim_draw=False)
+        if outcome is not None:
+            if outcome.winner is None:
+                winner_text = "Empate (½ - ½)"
+            elif outcome.winner == chess.WHITE:
+                winner_text = "Vitória das Brancas (1 - 0)"
+            else:
+                winner_text = "Vitória das Pretas (0 - 1)"
+            reason = TERMINATION_PT.get(outcome.termination, str(outcome.termination.name))
+            return {
+                "result": outcome.result(),
+                "winner": "white" if outcome.winner is True else ("black" if outcome.winner is False else "draw"),
+                "winner_text": winner_text,
+                "reason": reason,
+            }
+        if self.board.is_repetition(3):
+            return {
+                "result": "1/2-1/2",
+                "winner": "draw",
+                "winner_text": "Empate (½ - ½)",
+                "reason": "Empate por Repetição Tripla (mesma posição 3 vezes)",
+            }
+        if self.board.halfmove_clock >= 100:
+            return {
+                "result": "1/2-1/2",
+                "winner": "draw",
+                "winner_text": "Empate (½ - ½)",
+                "reason": "Empate pela Regra dos 50 Lances",
+            }
+        return None
+
     def snapshot(self) -> Dict[str, Any]:
         with self.lock:
-            outcome = self.board.outcome(claim_draw=True)
-            is_over = outcome is not None
-            game_over_info = None
-            if outcome is not None:
-                if outcome.winner is None:
-                    winner_text = "Empate (½ - ½)"
-                elif outcome.winner == chess.WHITE:
-                    winner_text = "Vitória das Brancas (1 - 0)"
-                else:
-                    winner_text = "Vitória das Pretas (0 - 1)"
-                reason = TERMINATION_PT.get(outcome.termination, str(outcome.termination.name))
-                game_over_info = {
-                    "result": outcome.result(),
-                    "winner": "white" if outcome.winner is True else ("black" if outcome.winner is False else "draw"),
-                    "winner_text": winner_text,
-                    "reason": reason,
-                }
+            game_over_info = self._exact_game_over()
+            is_over = game_over_info is not None
 
             legal_moves = [m.uci() for m in self.board.legal_moves] if not is_over else []
             check_sq = None
@@ -242,7 +267,7 @@ class GameSession:
 
     def apply_human_move(self, uci: str) -> Dict[str, Any]:
         with self.lock:
-            if self.board.is_game_over(claim_draw=True):
+            if self._exact_game_over() is not None:
                 raise ValueError("A partida já terminou.")
             if self._current_player() != "human":
                 raise ValueError("Não é a vez do jogador humano.")
@@ -278,7 +303,7 @@ class GameSession:
         with self.lock:
             if expected_game_id is not None and expected_game_id != self.game_id:
                 return self.snapshot()
-            if self.board.is_game_over(claim_draw=True):
+            if self._exact_game_over() is not None:
                 return self.snapshot()
             player = self._current_player()
             if player == "human":
