@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import errno
 import json
 import mimetypes
 import os
@@ -459,11 +460,28 @@ class ChessHTTPHandler(BaseHTTPRequestHandler):
             self._send_json({"error": f"Erro interno: {exc}"}, status=500)
 
 
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
+def _bind_server_auto_port(host: str, start_port: int) -> ReusableThreadingHTTPServer:
+    """Bind to `start_port`, automatically falling back to the next free port if busy."""
+    if start_port == 0:
+        return ReusableThreadingHTTPServer((host, 0), ChessHTTPHandler)
+    for port in range(start_port, start_port + 50):
+        try:
+            return ReusableThreadingHTTPServer((host, port), ChessHTTPHandler)
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE:
+                raise
+    return ReusableThreadingHTTPServer((host, 0), ChessHTTPHandler)
+
+
 def main():
     global ENGINE_MGR, SESSION
     parser = argparse.ArgumentParser(description="Arena de Xadrez — MIP-Apex v3 · Titan-AB v3 · Valkyrie-X v3")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=8765, help="Porta inicial (muda automaticamente se já estiver em uso)")
     parser.add_argument("--threads", type=int, default=None, help="Threads por engine C++ (padrão: auto-detectado)")
     parser.add_argument("--no-browser", action="store_true", help="Não abrir navegador automaticamente")
     args = parser.parse_args()
@@ -472,14 +490,17 @@ def main():
     SESSION = GameSession(ENGINE_MGR)
     atexit.register(ENGINE_MGR.close_all)
 
-    server = ThreadingHTTPServer((args.host, args.port), ChessHTTPHandler)
-    url = f"http://{args.host}:{args.port}"
+    server = _bind_server_auto_port(args.host, args.port)
+    actual_port = server.server_address[1]
+    url = f"http://{args.host}:{actual_port}"
     print(f"\n==============================================================")
     print(f"  ARENA DE XADREZ — MIP-APEX v3 · TITAN-AB v3 · VALKYRIE-X v3")
+    if actual_port != args.port and args.port != 0:
+        print(f"  Porta {args.port} ocupada -> usando porta livre: {actual_port}")
     print(f"  Servidor rodando em: {url}")
     print(f"  Threads C++ Lazy-SMP: {ENGINE_MGR.threads} (auto-adaptável)")
     print(f"  Pressione Ctrl+C para encerrar.")
-    print(f"==============================================================\n")
+    print(f"==============================================================\n", flush=True)
 
     if not args.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
