@@ -3,135 +3,619 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Arena de Xadrez — MIP-Apex · Titan-AB · Valkyrie-X · Tal-Romantic (NNUE)</title>
+  <title>ApexChess v5 — Arena & Plataforma de Treino Pessoal</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Header -->
+    <!-- Top Header & Navigation (Single-Row Minimalist) -->
     <header class="topbar">
       <div class="brand">
         <span class="brand-icon">♛</span>
-        <div>
-          <h1>Arena de Xadrez</h1>
-          <p class="subtitle">MIP-Apex v4 · Valkyrie-X v4 · Titan-AB v4 · Tal-Romantic v4 (King-Bucket NNUE-512)</p>
-        </div>
+        <h1>ApexChess <span class="ver-pill">v5</span></h1>
       </div>
+
+      <nav class="main-nav" id="main-nav">
+        <button class="nav-tab active" data-view="home">🏠 Início</button>
+        <button class="nav-tab" data-view="play">♟ Jogar</button>
+        <button class="nav-tab" data-view="profile">📊 Perfil</button>
+        <button class="nav-tab" data-view="train">🎯 Treinar <span id="nav-puzzle-badge" class="nav-badge hidden">0</span></button>
+        <button class="nav-tab" data-view="analysis">🔍 Análise</button>
+        <button class="nav-tab" data-view="history">📜 Histórico</button>
+      </nav>
+
       <div class="topbar-actions">
-        <span class="badge-infinite" title="O jogador humano não tem relógio regressivo">∞ Humano sem limite de tempo</span>
-        <button id="btn-open-setup" class="btn btn-primary">⚙ Configurar / Nova Partida</button>
+        <div class="theme-dots" title="Tema do tabuleiro">
+          <button class="theme-dot active" data-theme="wood" style="background:#b58863" title="Madeira Clássica"></button>
+          <button class="theme-dot" data-theme="emerald" style="background:#5c8d6a" title="Esmeralda"></button>
+          <button class="theme-dot" data-theme="slate" style="background:#64748b" title="Ardósia Moderna"></button>
+        </div>
+        <button class="elo-chip" id="topbar-elo-chip" title="Jogue 1 partida para calibrar seu ELO">ELO ?</button>
+        <button id="btn-legal-toggle" class="icon-btn active-toggle" title="Mostrar lances legais ao selecionar peça (Ligado/Desligado)">◎</button>
+        <button id="btn-sound-toggle" class="icon-btn" title="Som ligado/desligado">🔊</button>
+        <button id="btn-open-setup" class="btn btn-primary btn-sm">+ Nova Partida</button>
       </div>
     </header>
 
-    <!-- Main Arena Grid -->
-    <main class="arena">
-      <!-- Left: Eval Bar + Board -->
-      <section class="board-column">
-        <div class="player-bar" id="top-player-bar">
-          <div class="player-identity">
-            <span class="side-dot" id="top-side-dot"></span>
+    <!-- ============================================================ -->
+    <!-- VIEW 0: HOME MENU (Clean Welcoming Landing Screen)           -->
+    <!-- ============================================================ -->
+    <section id="view-home" class="view-section active">
+      <div class="home-hero card">
+        <div class="home-hero-text">
+          <div class="home-eyebrow">APEXCHESS v5 · ACADEMIA PESSOAL DE XADREZ</div>
+          <h2 id="home-greeting">Bem-vindo ao ApexChess!</h2>
+          <p id="home-plan-summary" class="muted">Suas partidas e treinos salvam automaticamente no seu perfil local para diagnosticar seus pontos fracos e guiar sua evolução.</p>
+          <div class="home-hero-actions">
+            <button id="btn-home-play" class="btn btn-primary btn-lg">♟ Nova Partida</button>
+            <button id="btn-home-sparring" class="btn btn-accent btn-lg">🎯 Sparring Personalizado</button>
+            <button id="btn-home-infinite-ex" class="btn btn-success btn-lg">🎲 Exercício Aleatório IA</button>
+          </div>
+        </div>
+        <div class="home-hero-radar">
+          <svg id="home-radar-svg" class="home-radar-svg" viewBox="0 0 380 340"></svg>
+        </div>
+      </div>
+
+      <div class="home-cards-grid">
+        <button class="home-card" data-home-action="setup">
+          <span class="home-card-icon">♟</span>
+          <h3>Jogar Partida</h3>
+          <p>Brancas, Pretas, IA vs IA ou Humano vs Humano. ELO adaptativo (800–2800) ou Força Máxima v5 (~3150+).</p>
+        </button>
+        <button class="home-card" data-home-action="train">
+          <span class="home-card-icon">🎯</span>
+          <h3>Exercícios &amp; Treinos</h3>
+          <p id="home-train-desc">52 treinos temáticos, Auto-Puzzles dos seus erros, 10 Aberturas, Puzzle Rush e gerador infinito.</p>
+        </button>
+        <button class="home-card" data-home-action="analysis">
+          <span class="home-card-icon">🔍</span>
+          <h3>Análise &amp; Laboratório</h3>
+          <p>Classificação lance a lance, importação de PGN (Lichess/Chess.com) e Laboratório FEN + MIP Exato.</p>
+        </button>
+        <button class="home-card" data-home-action="profile">
+          <span class="home-card-icon">📊</span>
+          <h3>Meu Perfil &amp; Evolução</h3>
+          <p>Pentágono de habilidades salvo automaticamente, desempenho por abertura, missões e histórico completo.</p>
+        </button>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- VIEW 1: PLAY ARENA                                           -->
+    <!-- ============================================================ -->
+    <main id="view-play" class="view-section">
+      <!-- Active Drill / Training Banner (hidden in normal play) -->
+      <div id="drill-banner" class="drill-banner hidden">
+        <div class="drill-banner-left">
+          <span class="drill-tag" id="drill-banner-tag">TREINO</span>
+          <div>
+            <strong id="drill-banner-title">Título do Treino</strong>
+            <div class="muted small-note" id="drill-banner-objective">Objetivo do exercício...</div>
+          </div>
+        </div>
+        <div class="drill-banner-actions">
+          <button id="btn-drill-hint" class="btn btn-accent btn-sm">💡 Dica do Treino</button>
+          <button id="btn-drill-done" class="btn btn-success btn-sm">✓ Marcar Concluído</button>
+          <button id="btn-drill-exit" class="btn btn-ghost btn-sm">✕ Sair</button>
+        </div>
+      </div>
+
+      <div class="arena">
+        <!-- Left: Eval Bar + Board -->
+        <section class="board-column">
+          <div class="player-bar" id="top-player-bar">
+            <div class="player-identity">
+              <span class="side-dot" id="top-side-dot"></span>
+              <div>
+                <div class="player-name" id="top-player-name">Pretas</div>
+                <div class="player-meta" id="top-player-meta">—</div>
+              </div>
+            </div>
+            <div class="captured-row" id="top-captured"></div>
+          </div>
+
+          <div class="board-stage">
+            <!-- Vertical Evaluation Bar -->
+            <div class="eval-bar-wrap" title="Avaliação da posição (perspectiva das Brancas)">
+              <div class="eval-bar-fill" id="eval-bar-fill" style="height: 50%"></div>
+              <span class="eval-bar-label" id="eval-bar-label">0.00</span>
+            </div>
+
+            <!-- 8x8 Chessboard + SVG Arrow Overlay -->
+            <div class="board-frame">
+              <div id="chessboard" class="chessboard"></div>
+              <svg id="board-arrows" class="board-arrows" viewBox="0 0 800 800" preserveAspectRatio="none"></svg>
+              <div id="thinking-overlay" class="thinking-pill hidden">
+                <span class="spinner"></span>
+                <span id="thinking-text">IA pensando...</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="player-bar" id="bottom-player-bar">
+            <div class="player-identity">
+              <span class="side-dot" id="bottom-side-dot"></span>
+              <div>
+                <div class="player-name" id="bottom-player-name">Brancas</div>
+                <div class="player-meta" id="bottom-player-meta">—</div>
+              </div>
+            </div>
+            <div class="captured-row" id="bottom-captured"></div>
+          </div>
+
+          <!-- Board Action Controls -->
+          <div class="controls-bar">
+            <button id="btn-flip" class="btn btn-ghost">⇅ Inverter</button>
+            <button id="btn-undo" class="btn btn-ghost">↩ Desfazer</button>
+            <button id="btn-coach-hint" class="btn btn-accent">💡 Dica Coach</button>
+            <button id="btn-analyze-now" class="btn btn-success">🔍 Analisar Partida</button>
+            <button id="btn-ai-toggle" class="btn btn-accent hidden">⏸ Pausar IA vs IA</button>
+            <button id="btn-ai-step" class="btn btn-ghost hidden">⏭ Próximo</button>
+            <button id="btn-copy-fen" class="btn btn-ghost">📋 FEN</button>
+          </div>
+
+          <!-- Live Coach Hint Box -->
+          <div id="coach-hint-box" class="coach-hint-box hidden"></div>
+
+          <!-- Game Over Banner -->
+          <div id="gameover-banner" class="gameover-banner hidden">
             <div>
-              <div class="player-name" id="top-player-name">Pretas</div>
-              <div class="player-meta" id="top-player-meta">—</div>
+              <div class="gameover-title" id="gameover-title">Fim de Jogo</div>
+              <div class="gameover-reason" id="gameover-reason"></div>
+            </div>
+            <div class="gameover-actions">
+              <button id="btn-gameover-analyze" class="btn btn-success">🔍 Analisar & Atualizar Perfil</button>
+              <button id="btn-rematch" class="btn btn-primary">↻ Jogar Novamente</button>
             </div>
           </div>
-          <div class="captured-row" id="top-captured"></div>
-        </div>
+        </section>
 
-        <div class="board-stage">
-          <!-- Vertical Evaluation Bar -->
-          <div class="eval-bar-wrap" title="Avaliação da posição (perspectiva das Brancas)">
-            <div class="eval-bar-fill" id="eval-bar-fill" style="height: 50%"></div>
-            <span class="eval-bar-label" id="eval-bar-label">0.00</span>
-          </div>
-
-          <!-- 8x8 Chessboard -->
-          <div class="board-frame">
-            <div id="chessboard" class="chessboard"></div>
-            <div id="thinking-overlay" class="thinking-pill hidden">
-              <span class="spinner"></span>
-              <span id="thinking-text">IA pensando...</span>
+        <!-- Right: Slim Status + Clean Tabbed Moves/Telemetry Card -->
+        <aside class="info-column">
+          <div class="card status-card">
+            <div class="card-header">
+              <span id="match-summary">Nova Partida</span>
+              <span id="turn-badge" class="turn-badge">Aguardando</span>
+            </div>
+            <div class="opening-pill-row" style="margin-top:0">
+              <span class="opening-pill" id="opening-name-badge">Posição Inicial</span>
+              <span class="muted small-note">Tecla <strong>F</strong> inverte · Botão direito setas</span>
             </div>
           </div>
-        </div>
 
-        <div class="player-bar" id="bottom-player-bar">
-          <div class="player-identity">
-            <span class="side-dot" id="bottom-side-dot"></span>
-            <div>
-              <div class="player-name" id="bottom-player-name">Brancas</div>
-              <div class="player-meta" id="bottom-player-meta">—</div>
+          <div class="card side-tabs-card">
+            <div class="side-tabs-bar">
+              <button class="side-tab active" data-sidetab="moves">📜 Lances <span id="move-count-badge" class="muted">0</span></button>
+              <button class="side-tab" data-sidetab="telemetry">⚡ Telemetria IA / MIP</button>
+            </div>
+            <div id="sidetab-moves" class="side-tab-panel active">
+              <div id="moves-list" class="moves-list"></div>
+            </div>
+            <div id="sidetab-telemetry" class="side-tab-panel">
+              <div class="telemetry-header-inline">
+                <span class="muted small-note">Motor ativo</span>
+                <span id="telemetry-engine-badge" class="engine-badge">—</span>
+              </div>
+              <div id="telemetry-body" class="telemetry-body">
+                <div class="empty-hint">Profundidade, MNPS, PV e limitantes exatos [L, U] do MIP aparecerão aqui após o lance da IA.</div>
+              </div>
             </div>
           </div>
-          <div class="captured-row" id="bottom-captured"></div>
-        </div>
-
-        <!-- Board Action Controls -->
-        <div class="controls-bar">
-          <button id="btn-flip" class="btn btn-ghost">⇅ Inverter</button>
-          <button id="btn-undo" class="btn btn-ghost">↩ Desfazer</button>
-          <button id="btn-ai-toggle" class="btn btn-accent hidden">⏸ Pausar IA vs IA</button>
-          <button id="btn-ai-step" class="btn btn-ghost hidden">⏭ Próximo Lance</button>
-          <button id="btn-copy-fen" class="btn btn-ghost">📋 Copiar FEN</button>
-        </div>
-
-        <!-- Game Over Banner -->
-        <div id="gameover-banner" class="gameover-banner hidden">
-          <div class="gameover-title" id="gameover-title">Fim de Jogo</div>
-          <div class="gameover-reason" id="gameover-reason"></div>
-          <button id="btn-rematch" class="btn btn-primary">↻ Jogar Novamente</button>
-        </div>
-      </section>
-
-      <!-- Right: Telemetry & Move History -->
-      <aside class="info-column">
-        <!-- Status Card -->
-        <div class="card status-card">
-          <div class="card-header">
-            <span>Status da Partida</span>
-            <span id="turn-badge" class="turn-badge">Aguardando início</span>
-          </div>
-          <div class="match-summary" id="match-summary">
-            Configure os jogadores e tempos de pensamento para iniciar.
-          </div>
-        </div>
-
-        <!-- Engine Telemetry Card -->
-        <div class="card telemetry-card">
-          <div class="card-header">
-            <span>Telemetria da IA</span>
-            <span id="telemetry-engine-badge" class="engine-badge">—</span>
-          </div>
-          <div id="telemetry-body" class="telemetry-body">
-            <div class="empty-hint">Os dados exatos de busca (profundidade, NPS, PV ou limitantes exatos [L, U] do MIP) aparecerão aqui após o lance da IA.</div>
-          </div>
-        </div>
-
-        <!-- Move History Card -->
-        <div class="card history-card">
-          <div class="card-header">
-            <span>Histórico de Lances</span>
-            <span id="move-count-badge" class="muted">0 lances</span>
-          </div>
-          <div id="moves-list" class="moves-list"></div>
-        </div>
-      </aside>
+        </aside>
+      </div>
     </main>
+
+    <!-- ============================================================ -->
+    <!-- VIEW 2: PLAYER PROFILE & PENTAGON RADAR                      -->
+    <!-- ============================================================ -->
+    <section id="view-profile" class="view-section">
+      <div class="dashboard-grid">
+        <!-- Left: Pentagon Radar Card -->
+        <div class="card radar-card">
+          <div class="card-header">
+            <span>Pentágono de Habilidades</span>
+            <span class="engine-badge" id="profile-precision-badge">Precisão: 50%</span>
+          </div>
+          <div class="radar-stage">
+            <svg id="radar-svg" class="radar-svg" viewBox="0 0 380 340"></svg>
+          </div>
+          <div id="radar-bars" class="radar-bars"></div>
+        </div>
+
+        <!-- Right: ELO, Stats, AI Coach Recommendation & Settings -->
+        <div class="profile-right">
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label">ELO Estimado</div>
+              <div class="kpi-val accent-gold" id="prof-elo">—</div>
+              <div class="kpi-sub" id="prof-target-sub">Jogue 1 partida para estimar</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Partidas Analisadas</div>
+              <div class="kpi-val" id="prof-games">0</div>
+              <div class="kpi-sub" id="prof-wdl">0V · 0E · 0D</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Erros Refeitos</div>
+              <div class="kpi-val accent-green" id="prof-puzzles">0</div>
+              <div class="kpi-sub" id="prof-puzzles-pending">0 pendentes</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Treinos Concluídos</div>
+              <div class="kpi-val accent-blue" id="prof-drills">0 / 52</div>
+              <div class="kpi-sub">5 eixos cobertos</div>
+            </div>
+          </div>
+
+          <!-- AI Coach Personalized Sparring Plan -->
+          <div class="card plan-card">
+            <div class="card-header">
+              <span>🤖 Plano de Evolução Personalizado</span>
+              <span class="weak-badge" id="plan-weak-badge">Foco: —</span>
+            </div>
+            <h3 id="plan-title" class="plan-title">Carregando diagnóstico...</h3>
+            <p id="plan-reason" class="muted"></p>
+            <div class="plan-actions">
+              <button id="btn-start-recommended-sparring" class="btn btn-primary">⚔ Iniciar Sparring Personalizado</button>
+              <button id="btn-go-puzzles" class="btn btn-accent">🧩 Refazer Meus Erros</button>
+              <button id="btn-go-drills" class="btn btn-ghost">📚 Ver Treinos do Tema</button>
+            </div>
+          </div>
+
+          <!-- ELO Evolution Chart -->
+          <div class="card">
+            <div class="card-header">
+              <span>Evolução do ELO</span>
+              <span class="muted small-note">Atualizado automaticamente após cada análise</span>
+            </div>
+            <svg id="elo-chart-svg" class="elo-chart-svg" viewBox="0 0 560 150"></svg>
+          </div>
+
+          <!-- Missions + Opening Performance Grid -->
+          <div class="profile-extra-grid">
+            <div class="card">
+              <div class="card-header">
+                <span>🎯 Missões de Evolução</span>
+                <span class="muted small-note" id="prof-rush-best">Rush: 0</span>
+              </div>
+              <div id="prof-missions-list" class="missions-list"></div>
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <span>📖 Desempenho por Abertura</span>
+              </div>
+              <div id="prof-openings-list" class="openings-stats-list"></div>
+            </div>
+          </div>
+
+          <!-- Profile Settings (Auto-Saved + Reset Option) -->
+          <div class="card">
+            <div class="card-header">
+              <span>Configurações do Perfil <span id="profile-autosave-tag" class="autosave-tag">✓ Salvamento automático ativo</span></span>
+              <button id="btn-open-reset-profile" class="btn btn-danger btn-sm">🗑 Resetar Perfil</button>
+            </div>
+            <div class="profile-form">
+              <div>
+                <label class="field-label" for="input-player-name">Seu Nome</label>
+                <input type="text" id="input-player-name" class="text-input" placeholder="Jogador" />
+              </div>
+              <div>
+                <label class="field-label" for="input-current-elo">ELO Atual (opcional)</label>
+                <input type="number" id="input-current-elo" class="number-input" min="500" max="3000" step="50" placeholder="Auto após 1ª partida" />
+              </div>
+              <div>
+                <label class="field-label" for="input-target-elo">Meta de ELO</label>
+                <input type="number" id="input-target-elo" class="number-input" min="800" max="3200" step="50" />
+              </div>
+              <button id="btn-save-profile" class="btn btn-success">💾 Salvar</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- VIEW 3: TRAINING HUB (PUZZLES + DRILLS + REPERTOIRE + RUSH)  -->
+    <!-- ============================================================ -->
+    <section id="view-train" class="view-section">
+      <div class="train-subtabs">
+        <button class="subtab-btn active" data-subtab="puzzles">🧩 Meus Erros &amp; Infinito (<span id="subtab-puzzle-count">0</span>)</button>
+        <button class="subtab-btn" data-subtab="drills">📚 52 Treinos Temáticos</button>
+        <button class="subtab-btn" data-subtab="repertoire">📖 Repertório de Aberturas (10)</button>
+        <button class="subtab-btn" data-subtab="rush">⚡ Puzzle Rush</button>
+      </div>
+
+      <!-- Subtab A: Auto-Puzzles from Own Blunders -->
+      <div id="subtab-puzzles" class="subtab-panel active">
+        <div class="puzzle-layout">
+          <div class="card puzzle-board-card">
+            <div class="card-header">
+              <span id="puzzle-header-title">Seus Erros Viram Exercícios</span>
+              <span class="engine-badge" id="puzzle-theme-badge">—</span>
+            </div>
+            <div id="puzzle-empty" class="empty-state">
+              <div class="empty-icon">🧩</div>
+              <h3>Nenhum erro pendente na fila!</h3>
+              <p class="muted">Suas partidas são analisadas automaticamente ao terminar, enviando seus erros para cá — ou gere agora um <strong>exercício inédito com a IA</strong>!</p>
+              <div class="controls-bar">
+                <button id="btn-gen-infinite-empty" class="btn btn-success">🎲 Gerar Exercício Infinito com IA</button>
+                <button id="btn-empty-play" class="btn btn-primary">♟ Jogar Partida</button>
+              </div>
+            </div>
+            <div id="puzzle-active-area" class="hidden">
+              <div class="puzzle-board-wrap">
+                <div id="puzzle-board" class="chessboard"></div>
+                <svg id="puzzle-arrows" class="board-arrows" viewBox="0 0 800 800" preserveAspectRatio="none"></svg>
+              </div>
+              <div id="puzzle-feedback" class="puzzle-feedback"></div>
+              <div class="controls-bar">
+                <button id="btn-puzzle-hint" class="btn btn-accent">💡 Dica</button>
+                <button id="btn-puzzle-solution" class="btn btn-ghost">👁 Solução</button>
+                <button id="btn-puzzle-next" class="btn btn-primary">⏭ Próximo</button>
+                <button id="btn-gen-infinite" class="btn btn-success">🎲 Novo Exercício IA</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card puzzle-list-card">
+            <div class="card-header">
+              <span>Fila de Revisão Espaçada</span>
+              <label class="small-check"><input type="checkbox" id="chk-show-mastered" /> Mostrar dominados</label>
+            </div>
+            <div id="puzzle-queue-list" class="puzzle-queue-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Subtab B: 18 Curated Thematic Drills -->
+      <div id="subtab-drills" class="subtab-panel">
+        <div class="drill-filters" id="drill-filters">
+          <button class="filter-chip active" data-cat="all">Todos (52)</button>
+          <button class="filter-chip" data-cat="opening">Abertura (8)</button>
+          <button class="filter-chip" data-cat="tactics">Tática (16)</button>
+          <button class="filter-chip" data-cat="strategy">Estratégia (8)</button>
+          <button class="filter-chip" data-cat="endgame">Finais (12)</button>
+          <button class="filter-chip" data-cat="defense">Defesa (8)</button>
+        </div>
+        <div id="drills-grid" class="drills-grid"></div>
+      </div>
+
+      <!-- Subtab C: Interactive Opening Repertoire Trainer -->
+      <div id="subtab-repertoire" class="subtab-panel">
+        <div class="puzzle-layout">
+          <div class="card">
+            <div class="card-header">
+              <span id="rep-title">Selecione uma Abertura</span>
+              <span class="engine-badge" id="rep-progress-badge">—</span>
+            </div>
+            <div class="puzzle-board-wrap">
+              <div id="rep-board" class="chessboard"></div>
+              <svg id="rep-arrows" class="board-arrows" viewBox="0 0 800 800" preserveAspectRatio="none"></svg>
+            </div>
+            <div id="rep-feedback" class="puzzle-feedback">Escolha uma linha ao lado e jogue os lances teóricos no tabuleiro.</div>
+            <div class="controls-bar">
+              <button id="btn-rep-hint" class="btn btn-accent">💡 Ver Lance Teórico</button>
+              <button id="btn-rep-restart" class="btn btn-ghost">↻ Reiniciar Linha</button>
+              <button id="btn-rep-spar" class="btn btn-success">⚔ Jogar contra IA daqui</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <span>10 Linhas Essenciais (Brancas & Pretas)</span>
+            </div>
+            <div id="rep-lines-list" class="puzzle-queue-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Subtab D: Puzzle Rush (3 Lives Survival) -->
+      <div id="subtab-rush" class="subtab-panel">
+        <div class="puzzle-layout">
+          <div class="card">
+            <div class="card-header">
+              <span>⚡ Puzzle Rush — Sobrevivência (3 Vidas)</span>
+              <div style="display:flex;gap:8px;align-items:center">
+                <span class="engine-badge" id="rush-score-badge">Pontos: 0</span>
+                <span class="weak-badge" id="rush-lives-badge">❤️❤️❤️</span>
+              </div>
+            </div>
+            <div class="puzzle-board-wrap">
+              <div id="rush-board" class="chessboard"></div>
+              <svg id="rush-arrows" class="board-arrows" viewBox="0 0 800 800" preserveAspectRatio="none"></svg>
+            </div>
+            <div id="rush-feedback" class="puzzle-feedback">Clique em <strong>Iniciar Puzzle Rush</strong> para começar a sequência tática crescente!</div>
+            <div class="controls-bar">
+              <button id="btn-rush-start" class="btn btn-primary">▶ Iniciar Puzzle Rush</button>
+              <button id="btn-rush-skip" class="btn btn-ghost hidden">⏭ Pular (-1 ❤️)</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <span>Placar & Regras</span>
+              <span class="elo-chip" id="rush-high-chip">Recorde: 0</span>
+            </div>
+            <p class="muted" style="line-height:1.5;font-size:0.86rem">
+              Resolva puzzles em dificuldade crescente (de <strong>900</strong> até <strong>2100+ ELO</strong>), misturando padrões clássicos com <strong>seus próprios erros</strong> extraídos das partidas!<br/><br/>
+              • Você tem <strong>3 vidas (❤️❤️❤️)</strong>.<br/>
+              • Cada acerto soma +1 ponto e sobe seu eixo de <strong>Tática</strong> no Pentágono.<br/>
+              • Seu recorde fica salvo localmente em <code>data/trainer.db</code>.
+            </p>
+            <div id="rush-history" class="an-moves-list" style="margin-top:10px"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- VIEW 4: POST-GAME ANALYSIS STUDIO + LIVE FEN/MIP LAB         -->
+    <!-- ============================================================ -->
+    <section id="view-analysis" class="view-section">
+      <div class="train-subtabs">
+        <button class="an-subtab-btn subtab-btn active" data-ansub="postgame">🔍 Análise Pós-Partida & PGN</button>
+        <button class="an-subtab-btn subtab-btn" data-ansub="lab">🔬 Laboratório FEN / MIP ao Vivo</button>
+      </div>
+
+      <div id="ansub-postgame" class="an-subpanel active">
+      <div id="analysis-empty" class="card empty-state">
+        <div class="empty-icon">🔍</div>
+        <h3>Análise Pós-Partida & Diagnóstico Inteligente</h3>
+        <p class="muted">Analise a partida atual do tabuleiro, abra uma partida salva no <strong>Histórico</strong> ou cole um <strong>PGN</strong> (Chess.com / Lichess) para o Coach Valkyrie-X v5 avaliar seu jogo e atualizar seu Pentágono.</p>
+        <div class="controls-bar" style="margin-bottom:16px">
+          <button id="btn-analysis-current" class="btn btn-primary">🔍 Analisar Partida Atual</button>
+        </div>
+        <div class="pgn-import-box">
+          <textarea id="pgn-import-input" class="pgn-textarea" rows="4" placeholder="Cole seu PGN aqui (ex.: 1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 ...)"></textarea>
+          <div class="pgn-import-row">
+            <select id="pgn-user-color" class="select-input" style="max-width:210px">
+              <option value="white">Eu joguei de Brancas</option>
+              <option value="black">Eu joguei de Pretas</option>
+              <option value="both">Analisar ambos os lados</option>
+            </select>
+            <button id="btn-import-pgn" class="btn btn-success">📥 Importar & Analisar PGN</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="analysis-studio" class="analysis-layout hidden">
+        <div class="analysis-left">
+          <div class="card">
+            <div class="card-header">
+              <span id="an-opening-title">Análise da Partida</span>
+              <div style="display:flex;gap:6px;align-items:center">
+                <span class="engine-badge" id="an-accuracy-badge">Precisão: —</span>
+                <button id="btn-an-copy-pgn" class="btn btn-ghost btn-sm" title="Copiar PGN">📋 PGN</button>
+                <button id="btn-an-new-import" class="btn btn-ghost btn-sm" title="Analisar outra partida ou PGN">📥 Outro PGN</button>
+              </div>
+            </div>
+            <div class="analysis-board-wrap">
+              <div id="analysis-board" class="chessboard"></div>
+              <svg id="analysis-arrows" class="board-arrows" viewBox="0 0 800 800" preserveAspectRatio="none"></svg>
+            </div>
+            <div class="controls-bar">
+              <button id="btn-an-first" class="btn btn-ghost">⏮</button>
+              <button id="btn-an-prev" class="btn btn-ghost">◀ Anterior</button>
+              <span id="an-ply-indicator" class="muted">Lance 0 / 0</span>
+              <button id="btn-an-next" class="btn btn-ghost">Próximo ▶</button>
+              <button id="btn-an-last" class="btn btn-ghost">⏭</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <span>Gráfico de Vantagem (Clique para navegar)</span>
+              <span class="muted small-note">Verde = melhor lance · Vermelho = seu erro</span>
+            </div>
+            <svg id="an-eval-graph" class="an-eval-graph" viewBox="0 0 600 130"></svg>
+          </div>
+        </div>
+
+        <div class="analysis-right">
+          <div class="card">
+            <div class="card-header">
+              <span>Resumo & Diagnóstico do Coach</span>
+              <span class="muted small-note" id="an-acpl-label">ACPL: —</span>
+            </div>
+            <div id="an-quality-pills" class="quality-pills"></div>
+            <div id="an-weaknesses-box" class="weaknesses-box"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <span>Comentário do Lance Selecionado</span>
+              <span id="an-move-quality-badge" class="engine-badge">—</span>
+            </div>
+            <div id="an-move-explanation" class="an-move-explanation">Selecione qualquer lance abaixo para ver a explicação detalhada.</div>
+            <div id="an-move-action-row" class="hidden" style="margin-top:10px">
+              <button id="btn-an-retry-mistake" class="btn btn-accent btn-sm">🧩 Treinar este erro agora</button>
+            </div>
+          </div>
+
+          <div class="card an-moves-card">
+            <div class="card-header">
+              <span>Lances Classificados</span>
+            </div>
+            <div id="an-moves-list" class="an-moves-list"></div>
+          </div>
+        </div>
+      </div>
+      </div><!-- end ansub-postgame -->
+
+      <!-- Live FEN / MIP Analysis Laboratory -->
+      <div id="ansub-lab" class="an-subpanel">
+        <div class="analysis-layout">
+          <div class="card">
+            <div class="card-header">
+              <span>Tabuleiro do Laboratório</span>
+              <button id="btn-lab-use-current" class="btn btn-ghost btn-sm">↺ Usar Posição Atual</button>
+            </div>
+            <div class="analysis-board-wrap">
+              <div id="lab-board" class="chessboard"></div>
+              <svg id="lab-arrows" class="board-arrows" viewBox="0 0 800 800" preserveAspectRatio="none"></svg>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <span>Avaliação Profunda v5 & Prova Matemática MIP</span>
+            </div>
+            <label class="field-label" for="lab-fen-input">Posição FEN</label>
+            <input type="text" id="lab-fen-input" class="text-input" value="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" />
+            <div class="lab-controls-grid">
+              <div>
+                <label class="field-label" for="lab-engine-select">Motor / Solver</label>
+                <select id="lab-engine-select" class="select-input"></select>
+              </div>
+              <div>
+                <label class="field-label" for="lab-time-input">Tempo (s)</label>
+                <input type="number" id="lab-time-input" class="number-input" min="0.2" max="10" step="0.2" value="1.5" />
+              </div>
+            </div>
+            <div class="controls-bar" style="justify-content:flex-start;margin:12px 0">
+              <button id="btn-lab-eval" class="btn btn-primary">⚡ Analisar Posição</button>
+              <button id="btn-lab-play" class="btn btn-success">▶ Jogar contra IA daqui</button>
+            </div>
+            <div id="lab-result" class="telemetry-body">
+              <div class="empty-hint">Cole qualquer FEN e clique em <strong>Analisar Posição</strong> para ver o melhor lance, seta no tabuleiro, linha principal (PV) ou limitantes exatos [L, U] do MIP!</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- VIEW 5: GAME HISTORY                                         -->
+    <!-- ============================================================ -->
+    <section id="view-history" class="view-section">
+      <div class="card">
+        <div class="card-header">
+          <span>Histórico de Partidas Analisadas</span>
+          <button id="btn-refresh-history" class="btn btn-ghost btn-sm">↻ Atualizar</button>
+        </div>
+        <div id="history-table-wrap" class="history-table-wrap"></div>
+      </div>
+    </section>
   </div>
 
-  <!-- Pre-Game Setup Modal -->
-  <div id="setup-modal" class="modal-backdrop">
+  <!-- Pre-Game Setup Modal (starts hidden — app opens on clean Home Menu!) -->
+  <div id="setup-modal" class="modal-backdrop hidden">
     <div class="modal setup-modal">
       <div class="modal-header">
         <div>
           <h2>Configurar Partida</h2>
-          <p class="muted">Escolha seu lado ou IA vs IA, as engines e o tempo de pensamento de cada IA (você joga sem limite de tempo).</p>
+          <p class="muted">Escolha seu lado, a IA, o nível de força (ELO adaptativo ou Força Máxima v5) e o tempo de cada IA.</p>
         </div>
-        <button id="btn-close-setup" class="icon-btn hidden" title="Fechar">✕</button>
+        <button id="btn-close-setup" class="icon-btn" title="Fechar (Esc)">✕</button>
       </div>
 
       <div class="modal-body">
-        <!-- Mode Selector -->
+        <!-- Quick 1-click personalized sparring bar -->
+        <div class="quick-coach-bar" id="setup-coach-bar">
+          <div>
+            <strong>🤖 Treino Rápido Recomendado</strong>
+            <div class="muted small-note" id="setup-coach-note">Baseado no seu Pentágono de habilidades</div>
+          </div>
+          <button type="button" id="btn-setup-coach-go" class="btn btn-accent btn-sm">🎯 Iniciar Sparring</button>
+        </div>
         <div class="form-section">
           <label class="section-label">1. Modo de Jogo</label>
           <div class="mode-grid" id="mode-grid">
@@ -148,7 +632,7 @@
             <button type="button" class="mode-card" data-mode="ai_vs_ai">
               <span class="mode-icon">⚔</span>
               <strong>IA vs IA</strong>
-              <small>Assistir batalha entre IAs</small>
+              <small>Batalha entre motores v5</small>
             </button>
             <button type="button" class="mode-card" data-mode="human_vs_human">
               <span class="mode-icon">👥</span>
@@ -158,9 +642,25 @@
           </div>
         </div>
 
-        <!-- Side Configurations -->
+        <!-- Adaptive ELO Selector (for human vs AI training!) -->
+        <div class="form-section" id="adaptive-elo-section">
+          <div class="elo-slider-header">
+            <label class="section-label">2. Nível de Força da IA (Sparring Adaptativo vs Força Máxima v5)</label>
+            <span class="elo-slider-val" id="setup-elo-label">Força Máxima v5 (~3150+ ELO)</span>
+          </div>
+          <div class="elo-slider-row">
+            <input type="range" id="setup-elo-slider" min="800" max="3000" step="50" value="3000" />
+            <div class="quick-elos">
+              <button type="button" data-elo="1000">1000</button>
+              <button type="button" data-elo="1400">1400</button>
+              <button type="button" data-elo="1800">1800</button>
+              <button type="button" data-elo="2200">2200</button>
+              <button type="button" data-elo="3000">Máximo v5</button>
+            </div>
+          </div>
+        </div>
+
         <div class="sides-grid">
-          <!-- White AI Config -->
           <div class="side-panel" id="white-config-panel">
             <div class="side-panel-title">
               <span class="side-dot white"></span>
@@ -170,21 +670,18 @@
             <select id="white-engine" class="select-input"></select>
             <p class="engine-desc" id="white-engine-desc"></p>
 
-            <label class="field-label" for="white-time">Tempo de pensamento das Brancas (segundos)</label>
+            <label class="field-label" for="white-time">Tempo de pensamento das Brancas (s)</label>
             <div class="time-input-row">
               <input type="number" id="white-time" class="number-input" min="0.1" max="300" step="0.1" value="2.0" />
               <div class="quick-times" data-target="white-time">
                 <button type="button" data-val="0.5">0.5s</button>
                 <button type="button" data-val="1">1s</button>
                 <button type="button" data-val="2">2s</button>
-                <button type="button" data-val="3">3s</button>
                 <button type="button" data-val="5">5s</button>
-                <button type="button" data-val="10">10s</button>
               </div>
             </div>
           </div>
 
-          <!-- Black AI Config -->
           <div class="side-panel" id="black-config-panel">
             <div class="side-panel-title">
               <span class="side-dot black"></span>
@@ -194,24 +691,21 @@
             <select id="black-engine" class="select-input"></select>
             <p class="engine-desc" id="black-engine-desc"></p>
 
-            <label class="field-label" for="black-time">Tempo de pensamento das Pretas (segundos)</label>
+            <label class="field-label" for="black-time">Tempo de pensamento das Pretas (s)</label>
             <div class="time-input-row">
               <input type="number" id="black-time" class="number-input" min="0.1" max="300" step="0.1" value="2.0" />
               <div class="quick-times" data-target="black-time">
                 <button type="button" data-val="0.5">0.5s</button>
                 <button type="button" data-val="1">1s</button>
                 <button type="button" data-val="2">2s</button>
-                <button type="button" data-val="3">3s</button>
                 <button type="button" data-val="5">5s</button>
-                <button type="button" data-val="10">10s</button>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Starting Position / FEN -->
         <div class="form-section">
-          <label class="section-label">2. Posição Inicial (Opcional — presets para testar MIP e Táticas)</label>
+          <label class="section-label">3. Posição Inicial (Opcional — presets MIP, Táticas & Finais)</label>
           <select id="preset-select" class="select-input"></select>
           <input type="text" id="fen-input" class="text-input" placeholder="FEN personalizada..." />
           <p class="muted small-note" id="preset-note"></p>
@@ -234,6 +728,30 @@
     </div>
   </div>
 
+  <!-- Reset Profile Confirmation Modal -->
+  <div id="reset-modal" class="modal-backdrop hidden">
+    <div class="modal promo-modal">
+      <h3>Resetar Perfil?</h3>
+      <p class="muted" style="font-size:0.86rem;line-height:1.5;margin:10px 0 18px">
+        Isso vai zerar seu <strong>ELO (1200)</strong>, seu <strong>Pentágono de habilidades</strong>, histórico de partidas, fila de erros, recorde do Puzzle Rush e progresso dos treinos.
+      </p>
+      <div class="controls-bar">
+        <button id="btn-cancel-reset" class="btn btn-ghost">Cancelar</button>
+        <button id="btn-confirm-reset" class="btn btn-danger">🗑 Sim, Resetar Tudo</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Loading Overlay for Post-Game Analysis -->
+  <div id="loading-modal" class="modal-backdrop hidden">
+    <div class="modal loading-modal">
+      <div class="spinner lg"></div>
+      <h3 id="loading-title">Analisando sua partida com Valkyrie-X v5...</h3>
+      <p class="muted">Classificando cada lance, atualizando seu Pentágono de habilidades e extraindo exercícios dos seus erros.</p>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
   <script src="/app.js"></script>
 </body>
 </html>

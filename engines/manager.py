@@ -1,4 +1,4 @@
-"""Unified Engine Manager for MIP-Apex v4, Pure Exact MIP (.md), Titan-AB v4, Valkyrie-X v4, and Tal-Romantic v4."""
+"""Unified Engine Manager for MIP-Apex v5, Pure Exact MIP (.md), Titan-AB v5, Valkyrie-X v5, and Tal-Romantic v5."""
 
 from __future__ import annotations
 
@@ -20,25 +20,25 @@ DATA_DIR = os.path.join(ROOT_DIR, "data")
 ENGINE_CATALOG = {
     "mip_apex": {
         "id": "mip_apex",
-        "name": "MIP-Apex v4 (MIP Exato Paralelo + NNUE-512x2->8)",
-        "short_name": "MIP-Apex v4",
-        "tagline": "Provas Exatas HiGHS [L, U] em Paralelo + Busca Pura AVX2 SCReLU NNUE v4",
+        "name": "MIP-Apex v5 (MIP Exato Paralelo + Factorized NNUE-768)",
+        "short_name": "MIP-Apex v5",
+        "tagline": "Provas Exatas HiGHS [L, U] Assíncronas + Busca v5 Factorized 8-KB NNUE-768",
         "description": (
-            "Execução paralela simultânea: o Solver MIP Exato (HiGHS) roda em thread dedicada "
-            "provando vitórias/empates e podando blunders [L, U] enquanto a busca profunda "
-            "Valkyrie-X v4 (King-Bucket NNUE 512x2->8) usa 100% do orçamento de tempo."
+            "Execução paralela assíncrona: o Solver MIP Exato (HiGHS) roda em thread dedicada "
+            "provando vitórias/empates (interrompendo instantaneamente via UCI stop) e podando "
+            "blunders [L, U], enquanto a busca profunda Valkyrie-X v5 (8-KB NNUE-768) usa 100% do tempo."
         ),
         "type": "mip_apex",
     },
     "titan": {
         "id": "titan",
-        "name": "Titan-AB v4 (C++ NNUE-512 · Posicional)",
-        "short_name": "Titan-AB v4",
-        "tagline": "King-Bucket NNUE 512x2->8 · Staged MoveGen · Quad CorrHist · Finais Exatos",
+        "name": "Titan-AB v5 (C++ NNUE-768 · Posicional)",
+        "short_name": "Titan-AB v5",
+        "tagline": "Factorized 8-KB NNUE-768 · Lazy Acc · Threat-LMR · 5-Way CorrHist · KPK/4pc",
         "description": (
-            "Feita 100% na mão em C++20 com rede neural pura AVX2 SCReLU NNUE v4 ((4x768->512)x2->8), "
-            "repertório posicional GM, TT 256 MB 4-buckets com eval em cache, CutNode LMR profundo, "
-            "Quad Correction History, precisão em finais de bispos de cores opostas e Bitbase KPK."
+            "Feita 100% na mão em C++20 com rede neural pura AVX2 Factorized SCReLU NNUE v5 ((8x768->768)x2->8), "
+            "Lazy Accumulator, MovePicker em 5 estágios, LMR consciente de ameaças, 5-Way Correction History, "
+            "repertório GM sólido, precisão em finais de bispos de cores opostas e Bitbase KPK."
         ),
         "type": "uci",
         "binary": os.path.join(BIN_DIR, "titan_ab"),
@@ -46,13 +46,13 @@ ENGINE_CATALOG = {
     },
     "valkyrie": {
         "id": "valkyrie",
-        "name": "Valkyrie-X v4 (C++ NNUE-512 · Tática Extrema)",
-        "short_name": "Valkyrie-X v4",
-        "tagline": "King-Bucket NNUE 512x2->8 · Staged MoveGen · CutNode LMR · Quad CorrHist",
+        "name": "Valkyrie-X v5 (C++ NNUE-768 · Tática Extrema)",
+        "short_name": "Valkyrie-X v5",
+        "tagline": "Factorized 8-KB NNUE-768 · Lazy Acc · Threat-LMR · 5-Way CorrHist · Double Ext",
         "description": (
-            "Feita 100% na mão em C++20 com rede neural pura AVX2 SCReLU NNUE v4 ((4x768->512)x2->8) "
-            "treinada via self-play RL próprio, MovePicker preguiçoso em 5 estágios, 4-Ply ContHist, "
-            "PawnHist, Quad CorrHist, Double Singular Extensions, Multi-Cut, ProbCut e Bitbase KPK/KBNK."
+            "Feita 100% na mão em C++20 com rede neural pura AVX2 Factorized SCReLU NNUE v5 ((8x768->768)x2->8) "
+            "treinada via self-play RL próprio, Lazy Accumulator, MovePicker preguiçoso em 5 estágios, "
+            "4-Ply ContHist, PawnHist, Threat-Aware LMR, 5-Way CorrHist, Double Singular Extensions e KPK/KBNK."
         ),
         "type": "uci",
         "binary": os.path.join(BIN_DIR, "valkyrie_x"),
@@ -60,14 +60,14 @@ ENGINE_CATALOG = {
     },
     "tal": {
         "id": "tal",
-        "name": "Tal-Romantic v4 (C++ NNUE-512 · Xadrez Romântico)",
-        "short_name": "Tal-Romantic v4",
-        "tagline": "Gambitos · Sacrifícios · Caça ao Rei · Contempt Tapered · NNUE-512x2->8",
+        "name": "Tal-Romantic v5 (C++ NNUE-768 · Xadrez Romântico)",
+        "short_name": "Tal-Romantic v5",
+        "tagline": "Gambitos · Sacrifícios · Caça ao Rei · Contempt Tapered · Factorized NNUE-768",
         "description": (
             "Inspirada em Mikhail Tal e Paul Morphy (100% C++20 na mão): repertório romântico "
             "(Gambito do Rei, Evans, Dinamarquês, Fried Liver, Smith-Morra, Benko, Marshall), "
             "contempt anti-empate no meio-jogo que zera no final, proteção de sacrifícios na zona do rei "
-            "e motor v4 completo (King-Bucket NNUE 512x2->8 + Staged MoveGen + Quad CorrHist)."
+            "e motor v5 completo (Factorized 8-KB NNUE-768 + Lazy Acc + Threat-LMR + 5-Way CorrHist)."
         ),
         "type": "uci",
         "binary": os.path.join(BIN_DIR, "tal_romantic"),
@@ -95,6 +95,7 @@ class PersistentUCIEngine:
         self.threads = threads
         self.nnue_path = nnue_path
         self.lock = threading.Lock()
+        self._write_lock = threading.Lock()
         self.proc: Optional[subprocess.Popen] = None
         self.nnue_loaded = False
         self._start()
@@ -122,9 +123,17 @@ class PersistentUCIEngine:
         self._read_until("readyok")
 
     def _send(self, cmd: str):
-        assert self.proc is not None and self.proc.stdin is not None
-        self.proc.stdin.write(cmd + "\n")
-        self.proc.stdin.flush()
+        with self._write_lock:
+            if self.proc is not None and self.proc.stdin is not None and self.proc.poll() is None:
+                self.proc.stdin.write(cmd + "\n")
+                self.proc.stdin.flush()
+
+    def send_stop(self):
+        """Asynchronously stop an ongoing UCI search (used by Parallel MIP-Apex v5 on early exact proof!)."""
+        try:
+            self._send("stop")
+        except Exception:
+            pass
 
     def _read_until(self, prefix: str) -> List[str]:
         assert self.proc is not None and self.proc.stdout is not None
@@ -273,6 +282,10 @@ class EngineManager:
                     pass
 
     @staticmethod
+    def _get_catalog_short(engine_id: str) -> str:
+        return ENGINE_CATALOG.get(engine_id, {}).get("short_name", engine_id)
+
+    @staticmethod
     def _pv_to_san(current_fen: str, pv_uci: List[str]) -> List[str]:
         pv_san: List[str] = []
         try:
@@ -341,10 +354,15 @@ class EngineManager:
             )
 
             mip_res = mip_future.result()
-            uci_res = uci_future.result()
 
             # If Exact MIP mathematically proved the exact outcome (PROVEN_WIN / PROVEN_DRAW / PROVEN_LOSS):
+            # Immediately send async UCI `stop` to Valkyrie-X v5 so we don't wait for its full budget!
             if mip_res["status"] in ("PROVEN_WIN", "PROVEN_DRAW", "PROVEN_LOSS"):
+                eng.send_stop()
+                try:
+                    uci_future.result(timeout=1.0)
+                except Exception:
+                    pass
                 return {
                     "engine_id": "mip_apex",
                     "engine_name": meta["name"],
@@ -353,6 +371,8 @@ class EngineManager:
                     **mip_res,
                     "elapsed_seconds": round(time.monotonic() - t0, 4),
                 }
+
+            uci_res = uci_future.result()
 
             # Verify Valkyrie-X v4's move against the MIP-safe set [L, U]!
             bounds = mip_res.get("move_bounds", {})

@@ -1,7 +1,7 @@
-"""Interactive Chess Arena Server — MIP-Apex v4 + Valkyrie-X v4 + Titan-AB v4 + Tal-Romantic v4 + Exact MIP (.md).
+"""Interactive Chess Arena & Personal Trainer Server — ApexChess v5.
 
 Run with:
-    .venv/bin/python app.py
+    ./run.sh
 Then open http://127.0.0.1:8765 in your browser.
 """
 
@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import atexit
 import errno
+import io
 import json
 import mimetypes
 import os
@@ -17,11 +18,22 @@ import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import chess
+import chess.pgn
 
 from engines.manager import ENGINE_CATALOG, EngineManager
+from trainer.analyzer import analyze_game, detect_opening
+from trainer.coach import (
+    THEMATIC_DRILLS,
+    compute_adaptive_ai_move,
+    compute_coach_hint,
+    recommend_training_plan,
+)
+from trainer.db import TrainerDB
+from trainer.exercises_extra import generate_infinite_ai_exercise
+from trainer.repertoire import OPENING_LINES, RUSH_PUZZLES
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(ROOT_DIR, "static")
@@ -96,6 +108,8 @@ class GameSession:
         self.black_player = "valkyrie"
         self.white_time = 2.0  # seconds per AI move
         self.black_time = 2.0  # seconds per AI move
+        self.ai_target_elo: Optional[int] = None  # None = Full v5 strength (~3100+ ELO)
+        self.active_drill_id: Optional[str] = None
         self.moves_uci: List[str] = []
         self.moves_san: List[str] = []
         self.last_ai_info: Optional[Dict[str, Any]] = None
@@ -118,6 +132,11 @@ class GameSession:
         black_engine = cfg.get("black_engine", "valkyrie")
         white_time = max(0.1, min(300.0, float(cfg.get("white_time", 2.0))))
         black_time = max(0.1, min(300.0, float(cfg.get("black_time", 2.0))))
+        raw_target_elo = cfg.get("ai_target_elo")
+        ai_target_elo = None
+        if raw_target_elo not in (None, "", 0, "0", "max", "full"):
+            ai_target_elo = max(700, min(3200, int(raw_target_elo)))
+        drill_id = cfg.get("drill_id") or None
 
         if mode == "human_white":
             wp, bp = "human", black_engine
@@ -143,6 +162,8 @@ class GameSession:
             self.black_player = bp
             self.white_time = white_time
             self.black_time = black_time
+            self.ai_target_elo = ai_target_elo
+            self.active_drill_id = drill_id
             self.moves_uci = []
             self.moves_san = []
             self.last_ai_info = None
@@ -246,6 +267,9 @@ class GameSession:
                 "black_player": self.black_player,
                 "white_time": self.white_time,
                 "black_time": self.black_time,
+                "ai_target_elo": self.ai_target_elo,
+                "active_drill_id": self.active_drill_id,
+                "opening_name": detect_opening(self.moves_uci) if self.initial_fen == chess.STARTING_FEN else "Posição Personalizada",
                 "current_player": self._current_player(),
                 "is_ai_turn": (not is_over) and (self._current_player() != "human"),
                 "ai_thinking": self.ai_thinking,
@@ -318,16 +342,19 @@ class GameSession:
             init_fen = self.initial_fen
             cur_fen = self.board.fen()
             hist = list(self.moves_uci)
+            target_elo = self.ai_target_elo
             self.ai_thinking = True
 
         try:
-            ai_res = self.engine_manager.compute_move(
+            ai_res = compute_adaptive_ai_move(
+                engine_manager=self.engine_manager,
                 engine_id=player,
                 side_slot=side_slot,
                 initial_fen=init_fen,
                 current_fen=cur_fen,
                 move_history_uci=hist,
                 time_limit_s=time_limit,
+                target_elo=target_elo,
             )
         finally:
             with self.lock:
@@ -358,7 +385,7 @@ class GameSession:
 
                 # Update evaluation bar from White's perspective
                 if ai_res["engine_type"] == "uci" or (
-                    ai_res["engine_type"] == "mip_apex" and ai_res.get("decided_by") == "MIP_PRUNED_NNUE_SEARCH"
+                    ai_res["engine_type"] == "mip_apex" and ai_res.get("decided_by") != "EXACT_MIP_PROOF"
                 ):
                     sign = 1 if turn == chess.WHITE else -1
                     stype = ai_res.get("score_type", "cp")
@@ -390,6 +417,7 @@ class GameSession:
 
 ENGINE_MGR: Optional[EngineManager] = None
 SESSION: Optional[GameSession] = None
+TRAINER_DB: Optional[TrainerDB] = None
 
 
 class ChessHTTPHandler(BaseHTTPRequestHandler):
@@ -432,6 +460,91 @@ class ChessHTTPHandler(BaseHTTPRequestHandler):
         if path == "/api/state":
             assert SESSION is not None
             self._send_json(SESSION.snapshot())
+            return
+
+        if path == "/api/trainer/profile":
+            assert TRAINER_DB is not None
+            prof = TRAINER_DB.get_profile()
+            prof["plan"] = recommend_training_plan(prof)
+            self._send_json(prof)
+            return
+
+        if path == "/api/trainer/games":
+            assert TRAINER_DB is not None
+            self._send_json({"games": TRAINER_DB.list_games(limit=30)})
+            return
+
+        if path == "/api/trainer/game":
+            assert TRAINER_DB is not None
+            qs = parse_qs(parsed.query)
+            gid_str = (qs.get("id") or [""])[0]
+            if not gid_str.isdigit():
+                self._send_json({"error": "ID de partida inválido"}, status=400)
+                return
+            g = TRAINER_DB.get_game(int(gid_str))
+            if not g:
+                self._send_json({"error": "Partida não encontrada"}, status=404)
+                return
+            self._send_json(g)
+            return
+
+        if path == "/api/trainer/puzzles":
+            assert TRAINER_DB is not None
+            qs = parse_qs(parsed.query)
+            inc_all = (qs.get("all") or ["0"])[0] == "1"
+            self._send_json({"puzzles": TRAINER_DB.list_puzzles(include_mastered=inc_all, limit=50)})
+            return
+
+        if path == "/api/trainer/drills":
+            assert TRAINER_DB is not None
+            prog = TRAINER_DB.get_drill_progress()
+            drills = []
+            for d in THEMATIC_DRILLS:
+                p = prog.get(d["id"], {})
+                drills.append({
+                    **d,
+                    "attempts": int(p.get("attempts", 0)),
+                    "completed": bool(p.get("completed", 0)),
+                    "best_moves": int(p.get("best_moves", 0)),
+                })
+            self._send_json({"drills": drills})
+            return
+
+        if path == "/api/trainer/repertoire":
+            assert TRAINER_DB is not None
+            prog = TRAINER_DB.get_opening_progress()
+            lines = []
+            for ln in OPENING_LINES:
+                p = prog.get(ln["id"], {})
+                lines.append({
+                    **ln,
+                    "attempts": int(p.get("attempts", 0)),
+                    "completed": bool(p.get("completed", 0)),
+                })
+            self._send_json({"lines": lines})
+            return
+
+        if path == "/api/trainer/rush_puzzles":
+            assert TRAINER_DB is not None
+            # Mix curated graduated rush puzzles + user's own extracted mistakes for a personalized Rush!
+            user_puz = TRAINER_DB.list_puzzles(include_mastered=False, limit=10)
+            combined = list(RUSH_PUZZLES)
+            for idx, up in enumerate(user_puz):
+                combined.insert(
+                    min(len(combined), 4 + idx * 2),
+                    {
+                        "id": f"user_{up['id']}",
+                        "rating": 1350 + min(600, int(up["cp_loss"])),
+                        "theme": up["theme"],
+                        "fen": up["fen"],
+                        "side": up["side_to_move"],
+                        "best_uci": up["best_move_uci"],
+                        "best_san": up["best_move_san"],
+                        "accepted_uci": [up["best_move_uci"]],
+                        "note": f"Seu erro anterior ({up['played_move_san']})! {up['explanation']}",
+                    },
+                )
+            self._send_json({"puzzles": combined, "high_score": TRAINER_DB.get_profile()["rush_high_score"]})
             return
 
         # Serve static files
@@ -477,6 +590,185 @@ class ChessHTTPHandler(BaseHTTPRequestHandler):
             elif path == "/api/undo":
                 snap = SESSION.undo()
                 self._send_json(snap)
+            elif path == "/api/trainer/profile":
+                assert TRAINER_DB is not None
+                prof = TRAINER_DB.update_profile_settings(
+                    player_name=body.get("player_name"),
+                    target_elo=body.get("target_elo"),
+                    estimated_elo=body.get("estimated_elo"),
+                )
+                prof["plan"] = recommend_training_plan(prof)
+                self._send_json(prof)
+            elif path == "/api/trainer/reset":
+                assert TRAINER_DB is not None
+                keep_name = bool(body.get("keep_name", True))
+                prof = TRAINER_DB.reset_profile(keep_name=keep_name)
+                prof["plan"] = recommend_training_plan(prof)
+                self._send_json(prof)
+            elif path == "/api/trainer/generate_puzzle":
+                assert ENGINE_MGR is not None
+                theme = str(body.get("theme") or "any")
+                pz = generate_infinite_ai_exercise(ENGINE_MGR, theme_filter=theme)
+                self._send_json({"puzzle": pz})
+            elif path == "/api/trainer/hint":
+                assert ENGINE_MGR is not None
+                snap = SESSION.snapshot()
+                fen = body.get("fen") or snap["fen"]
+                init_fen = body.get("initial_fen") or (snap["initial_fen"] if not body.get("fen") else fen)
+                hist = body.get("moves_uci") if "moves_uci" in body else (snap["moves_uci"] if not body.get("fen") else [])
+                level = int(body.get("level", 1))
+                hint = compute_coach_hint(ENGINE_MGR, init_fen, fen, hist, level=level)
+                self._send_json(hint)
+            elif path == "/api/trainer/analyze":
+                assert ENGINE_MGR is not None and TRAINER_DB is not None
+                snap = SESSION.snapshot()
+                init_fen = body.get("initial_fen") or snap["initial_fen"]
+                moves_uci = body.get("moves_uci") if "moves_uci" in body else snap["moves_uci"]
+                if not moves_uci:
+                    raise ValueError("Nenhuma jogada para analisar ainda.")
+                mode = body.get("mode") or snap["mode"]
+                user_color = body.get("user_color")
+                if not user_color:
+                    if mode == "human_white":
+                        user_color = "white"
+                    elif mode == "human_black":
+                        user_color = "black"
+                    else:
+                        user_color = "both"
+
+                save_to_db = bool(body.get("save", True))
+                report = analyze_game(ENGINE_MGR, init_fen, moves_uci, user_color=user_color, time_per_ply_s=0.12)
+
+                game_id = None
+                if save_to_db:
+                    opp_id = snap["black_player"] if user_color == "white" else snap["white_player"]
+                    opp_name = ENGINE_CATALOG.get(opp_id, {}).get("short_name", opp_id)
+                    opp_elo = snap["ai_target_elo"] or (3050 if opp_id in ("valkyrie", "mip_apex") else (3000 if opp_id == "titan" else 2920))
+                    go_info = snap.get("game_over") or {}
+                    res_str = body.get("result") or go_info.get("result") or "*"
+                    term_str = body.get("termination") or go_info.get("reason") or "Análise em andamento"
+                    game_id = TRAINER_DB.record_analyzed_game(
+                        mode=mode,
+                        user_color=user_color,
+                        opponent_id=opp_id,
+                        opponent_name=opp_name,
+                        opponent_elo=int(opp_elo),
+                        result=res_str,
+                        termination=term_str,
+                        opening_name=report["opening_name"],
+                        initial_fen=init_fen,
+                        moves_uci=moves_uci,
+                        moves_san=[m["san"] for m in report["moves"]],
+                        summary=report["summary"],
+                        move_analyses=report["moves"],
+                        extracted_puzzles=report["extracted_puzzles"],
+                    )
+                prof = TRAINER_DB.get_profile()
+                prof["plan"] = recommend_training_plan(prof)
+                self._send_json({
+                    "game_id": game_id,
+                    "opening_name": report["opening_name"],
+                    "summary": report["summary"],
+                    "moves": report["moves"],
+                    "initial_fen": init_fen,
+                    "profile": prof,
+                })
+            elif path == "/api/trainer/import_pgn":
+                assert ENGINE_MGR is not None and TRAINER_DB is not None
+                pgn_text = str(body.get("pgn") or "").strip()
+                if not pgn_text:
+                    raise ValueError("Cole um PGN válido para analisar.")
+                game_obj = chess.pgn.read_game(io.StringIO(pgn_text))
+                if game_obj is None:
+                    raise ValueError("Não foi possível interpretar o PGN enviado.")
+                init_fen = game_obj.board().fen()
+                moves_uci = [m.uci() for m in game_obj.mainline_moves()]
+                if not moves_uci:
+                    raise ValueError("O PGN não contém lances.")
+                user_color = body.get("user_color") or "white"
+                if user_color not in ("white", "black", "both"):
+                    user_color = "white"
+                report = analyze_game(ENGINE_MGR, init_fen, moves_uci, user_color=user_color, time_per_ply_s=0.12)
+                hdr = game_obj.headers
+                res_str = hdr.get("Result", "*")
+                opp_name = hdr.get("Black" if user_color == "white" else "White", "PGN Importado")
+                game_id = TRAINER_DB.record_analyzed_game(
+                    mode="pgn_import",
+                    user_color=user_color,
+                    opponent_id="pgn",
+                    opponent_name=opp_name[:32],
+                    opponent_elo=int(TRAINER_DB.get_profile()["estimated_elo"]),
+                    result=res_str,
+                    termination="Partida PGN Importada",
+                    opening_name=report["opening_name"],
+                    initial_fen=init_fen,
+                    moves_uci=moves_uci,
+                    moves_san=[m["san"] for m in report["moves"]],
+                    summary=report["summary"],
+                    move_analyses=report["moves"],
+                    extracted_puzzles=report["extracted_puzzles"],
+                )
+                prof = TRAINER_DB.get_profile()
+                prof["plan"] = recommend_training_plan(prof)
+                self._send_json({
+                    "game_id": game_id,
+                    "opening_name": report["opening_name"],
+                    "summary": report["summary"],
+                    "moves": report["moves"],
+                    "initial_fen": init_fen,
+                    "profile": prof,
+                })
+            elif path == "/api/trainer/puzzle_attempt":
+                assert TRAINER_DB is not None
+                pid = int(body.get("puzzle_id", 0))
+                solved = bool(body.get("solved", False))
+                updated = TRAINER_DB.record_puzzle_attempt(pid, solved)
+                if not updated:
+                    raise ValueError("Puzzle não encontrado.")
+                prof = TRAINER_DB.get_profile()
+                prof["plan"] = recommend_training_plan(prof)
+                self._send_json({"puzzle": updated, "profile": prof})
+            elif path == "/api/trainer/drill_complete":
+                assert TRAINER_DB is not None
+                did = str(body.get("drill_id", ""))
+                cat = str(body.get("category", "tactics"))
+                completed = bool(body.get("completed", True))
+                moves_taken = int(body.get("moves_taken", 1))
+                prof = TRAINER_DB.record_drill_result(did, cat, completed, moves_taken)
+                prof["plan"] = recommend_training_plan(prof)
+                self._send_json({"profile": prof})
+            elif path == "/api/trainer/repertoire_complete":
+                assert TRAINER_DB is not None
+                lid = str(body.get("line_id", ""))
+                prof = TRAINER_DB.record_opening_complete(lid)
+                prof["plan"] = recommend_training_plan(prof)
+                self._send_json({"profile": prof})
+            elif path == "/api/trainer/rush_score":
+                assert TRAINER_DB is not None
+                sc = int(body.get("score", 0))
+                prof = TRAINER_DB.record_rush_score(sc)
+                prof["plan"] = recommend_training_plan(prof)
+                self._send_json({"profile": prof})
+            elif path == "/api/trainer/lab_eval":
+                assert ENGINE_MGR is not None
+                fen = str(body.get("fen") or chess.STARTING_FEN).strip()
+                b = chess.Board(fen)
+                if not b.is_valid():
+                    raise ValueError("Posição FEN inválida.")
+                engine_id = str(body.get("engine_id") or "valkyrie")
+                if engine_id not in ENGINE_CATALOG:
+                    engine_id = "valkyrie"
+                budget = max(0.15, min(10.0, float(body.get("time_limit", 1.0))))
+                res = ENGINE_MGR.compute_move(engine_id, "lab", fen, fen, [], budget)
+                best_uci = res.get("best_move_uci")
+                best_san = ""
+                if best_uci:
+                    mv = chess.Move.from_uci(best_uci)
+                    if mv in b.legal_moves:
+                        best_san = b.san(mv)
+                res["best_move_san"] = best_san
+                res["fen"] = fen
+                self._send_json(res)
             else:
                 self._send_json({"error": "Endpoint não encontrado"}, status=404)
         except ValueError as exc:
@@ -503,8 +795,8 @@ def _bind_server_auto_port(host: str, start_port: int) -> ReusableThreadingHTTPS
 
 
 def main():
-    global ENGINE_MGR, SESSION
-    parser = argparse.ArgumentParser(description="Arena de Xadrez — MIP-Apex v3 · Titan-AB v3 · Valkyrie-X v3")
+    global ENGINE_MGR, SESSION, TRAINER_DB
+    parser = argparse.ArgumentParser(description="ApexChess v5 — Arena & Plataforma de Treino Pessoal")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765, help="Porta inicial (muda automaticamente se já estiver em uso)")
     parser.add_argument("--threads", type=int, default=None, help="Threads por engine C++ (padrão: auto-detectado)")
@@ -513,17 +805,19 @@ def main():
 
     ENGINE_MGR = EngineManager(threads_per_engine=args.threads)
     SESSION = GameSession(ENGINE_MGR)
+    TRAINER_DB = TrainerDB()
     atexit.register(ENGINE_MGR.close_all)
 
     server = _bind_server_auto_port(args.host, args.port)
     actual_port = server.server_address[1]
     url = f"http://{args.host}:{actual_port}"
     print(f"\n==============================================================")
-    print(f"  ARENA DE XADREZ — MIP-APEX v3 · TITAN-AB v3 · VALKYRIE-X v3")
+    print(f"  APEXCHESS v5 — ARENA & TREINADOR PESSOAL (NNUE-768 + MIP)")
     if actual_port != args.port and args.port != 0:
         print(f"  Porta {args.port} ocupada -> usando porta livre: {actual_port}")
     print(f"  Servidor rodando em: {url}")
     print(f"  Threads C++ Lazy-SMP: {ENGINE_MGR.threads} (auto-adaptável)")
+    print(f"  Banco de Treino Local: {TRAINER_DB.db_path}")
     print(f"  Pressione Ctrl+C para encerrar.")
     print(f"==============================================================\n", flush=True)
 

@@ -38,7 +38,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace engine_v4 {
+namespace engine_v5 {
 
 using namespace chess;
 
@@ -317,10 +317,47 @@ struct Worker {
     std::unique_ptr<ContHistTable> cont_hist;
     std::unique_ptr<PawnHistTable> pawn_hist;
 
-    // Quad Correction History: Pawn + White Non-Pawn + Black Non-Pawn + Prev-Move
+    // 5-Way Correction History: Pawn + White Non-Pawn + Black Non-Pawn + Prev1-Move + Prev2-Move
     int16_t pawn_corr[2][CORR_SIZE]{};
     int16_t np_corr[2][2][CORR_SIZE]{};
     int16_t prev_corr[2][12][64]{};
+    int16_t prev2_corr[2][12][64]{};
+
+    struct ThreatMasks {
+        U64 by_pawn = 0;
+        U64 by_minor = 0;
+        U64 by_rook = 0;
+        bool computed = false;
+
+        inline void compute(const Position& p) {
+            if (computed) return;
+            computed = true;
+            Color them = ~p.side;
+            U64 tp = p.pieces(them, PAWN);
+            by_pawn = (them == WHITE)
+                ? (((tp & ~FILE_A) << 7) | ((tp & ~FILE_H) << 9))
+                : (((tp & ~FILE_H) >> 7) | ((tp & ~FILE_A) >> 9));
+            U64 occ = p.occ[BOTH];
+            U64 m = by_pawn;
+            U64 b = p.pieces(them, KNIGHT);
+            while (b) m |= tables::KNIGHT_ATK[pop_lsb(b)];
+            b = p.pieces(them, BISHOP);
+            while (b) m |= tables::bishop_attacks(pop_lsb(b), occ);
+            by_minor = m;
+            U64 r = m;
+            b = p.pieces(them, ROOK);
+            while (b) r |= tables::rook_attacks(pop_lsb(b), occ);
+            by_rook = r;
+        }
+
+        inline bool threatened(PieceType pt, int sq) const {
+            U64 s = sq_bb(sq);
+            if (pt == KNIGHT || pt == BISHOP) return (s & by_pawn) != 0;
+            if (pt == ROOK) return (s & by_minor) != 0;
+            if (pt == QUEEN) return (s & by_rook) != 0;
+            return false;
+        }
+    };
 
     struct DirtyAcc {
         int wksq = 0, bksq = 0;
@@ -523,11 +560,14 @@ struct Worker {
         int pc  = pawn_corr[pos.side][pos.pawn_key & CORR_MASK];
         int npw = np_corr[pos.side][WHITE][pos.nonpawn_key[WHITE] & CORR_MASK];
         int npb = np_corr[pos.side][BLACK][pos.nonpawn_key[BLACK] & CORR_MASK];
-        int pmc = 0;
+        int pmc = 0, pmc2 = 0;
         if (ply >= 1 && move_stack[ply - 1] != MOVE_NONE && piece_stack[ply - 1] != NO_PIECE) {
             pmc = prev_corr[pos.side][piece_stack[ply - 1]][move_to(move_stack[ply - 1])];
         }
-        int corr = (pc * 2 + npw + npb + pmc) / 512;
+        if (ply >= 2 && move_stack[ply - 2] != MOVE_NONE && piece_stack[ply - 2] != NO_PIECE) {
+            pmc2 = prev2_corr[pos.side][piece_stack[ply - 2]][move_to(move_stack[ply - 2])];
+        }
+        int corr = (pc * 2 + npw + npb + pmc + pmc2 / 2) / 512;
         return std::clamp(raw_eval + corr, -MATE_BOUND + 1, MATE_BOUND - 1);
     }
 
@@ -543,6 +583,9 @@ struct Worker {
         update_corr_entry(np_corr[pos.side][BLACK][pos.nonpawn_key[BLACK] & CORR_MASK], sc, w);
         if (ply >= 1 && move_stack[ply - 1] != MOVE_NONE && piece_stack[ply - 1] != NO_PIECE) {
             update_corr_entry(prev_corr[pos.side][piece_stack[ply - 1]][move_to(move_stack[ply - 1])], sc, w);
+        }
+        if (ply >= 2 && move_stack[ply - 2] != MOVE_NONE && piece_stack[ply - 2] != NO_PIECE) {
+            update_corr_entry(prev2_corr[pos.side][piece_stack[ply - 2]][move_to(move_stack[ply - 2])], sc, w);
         }
     }
 
@@ -600,6 +643,7 @@ struct Worker {
         Move tt_move;
         Move k1, k2, cm;
         U64 enemy_kzone;
+        ThreatMasks& threats;
         int stage = ST_TT;
 
         MoveList tact_ml;
@@ -613,8 +657,8 @@ struct Worker {
         int quiet_scores[256];
         int quiet_idx = 0;
 
-        MovePicker(const Worker& wk, int p, Move ttm, U64 ekz)
-            : w(wk), ply(p), tt_move(ttm), enemy_kzone(ekz) {
+        MovePicker(const Worker& wk, int p, Move ttm, U64 ekz, ThreatMasks& tm)
+            : w(wk), ply(p), tt_move(ttm), enemy_kzone(ekz), threats(tm) {
             k1 = wk.killers[p][0];
             k2 = wk.killers[p][1];
             cm = (p > 0 && wk.move_stack[p - 1] != MOVE_NONE && wk.piece_stack[p - 1] != NO_PIECE)
@@ -679,10 +723,17 @@ struct Worker {
                 if (stage == ST_GEN_QUIETS) {
                     if (skip_quiets) { stage = ST_BAD_TACTICAL; continue; }
                     w.pos.generate_quiets(quiet_ml);
+                    threats.compute(w.pos);
                     bool rom = w.shared.profile.protect_king_sacs;
                     for (int i = 0; i < quiet_ml.count; ++i) {
                         Move m = quiet_ml.moves[i];
-                        int sc = w.get_quiet_history(w.pos.side, w.pos.board[move_from(m)], m, ply);
+                        Piece mp = w.pos.board[move_from(m)];
+                        PieceType mpt = piece_type(mp);
+                        int sc = w.get_quiet_history(w.pos.side, mp, m, ply);
+                        bool from_thr = threats.threatened(mpt, move_from(m));
+                        bool to_thr   = threats.threatened(mpt, move_to(m));
+                        if (from_thr && !to_thr) sc += 3600;
+                        else if (!from_thr && to_thr) sc -= 3200;
                         if (rom && (sq_bb(move_to(m)) & enemy_kzone)) sc += 1800;
                         quiet_scores[i] = sc;
                     }
@@ -956,7 +1007,8 @@ struct Worker {
         enemy_kzone |= (pos.side == WHITE) ? (enemy_kzone >> 8) : (enemy_kzone << 8);
 
         bool tt_capture = (tt_move != MOVE_NONE && move_is_tactical(tt_move));
-        MovePicker picker(*this, ply, tt_move, enemy_kzone);
+        ThreatMasks threats;
+        MovePicker picker(*this, ply, tt_move, enemy_kzone, threats);
 
         int orig_alpha = alpha;
         Move best_move = MOVE_NONE;
@@ -987,6 +1039,14 @@ struct Worker {
             Piece cap_piece = pos.board[move_to(m)];
             PieceType cap_pt = (move_flag(m) == MF_EP) ? PAWN : (cap_piece != NO_PIECE ? piece_type(cap_piece) : NO_PT);
             int qhist = is_tact ? 0 : get_quiet_history(pos.side, moved_piece, m, ply);
+            bool esc_threat = false, into_threat = false;
+            if (!is_tact && threats.computed) {
+                PieceType mpt = piece_type(moved_piece);
+                bool f_t = threats.threatened(mpt, move_from(m));
+                bool t_t = threats.threatened(mpt, move_to(m));
+                esc_threat = f_t && !t_t;
+                into_threat = !f_t && t_t;
+            }
 
             // Move-loop pruning (non-root, non-PV, non-check, after >=1 legal move)
             if (!is_root && !is_pv && !in_chk && best_score > -MATE_BOUND && legal_moves > 0) {
@@ -1061,10 +1121,15 @@ struct Worker {
                         if (is_killer) r1024 -= 1024;
                         if (tt_capture) r1024 += 512;
                         if (rom_protect) r1024 -= 768;
+                        if (esc_threat) r1024 -= 1024;
+                        if (into_threat) r1024 += 768;
                         r1024 -= (qhist * 1024) / 8192;
                         R = std::clamp(r1024 / 1024, 0, new_depth - 1);
                     } else if (is_bad_tact && !rom_protect) {
-                        R = std::clamp(1 + (cut_node ? 1 : 0), 0, new_depth - 1);
+                        int ch = cap_hist[moved_piece][move_to(m)][cap_pt];
+                        R = std::clamp(1 + (cut_node ? 1 : 0) - (ch > 2500 ? 1 : 0), 0, new_depth - 1);
+                    } else if (!is_pv && depth >= 5 && legal_moves >= 4 && cap_hist[moved_piece][move_to(m)][cap_pt] < -2500) {
+                        R = std::clamp(1, 0, new_depth - 1);
                     }
                 }
 
@@ -1126,6 +1191,12 @@ struct Worker {
         if (excluded == MOVE_NONE) {
             U8 flag = (best_score <= orig_alpha) ? TT_UPPER : (best_score >= beta ? TT_LOWER : TT_EXACT);
             shared.tt.store(pos.key, best_move, score_to_tt(best_score, ply), uncorr_eval, depth, flag, tt_pv);
+            if (flag == TT_UPPER && ply >= 1 && move_stack[ply - 1] != MOVE_NONE &&
+                piece_stack[ply - 1] != NO_PIECE && !move_is_tactical(move_stack[ply - 1])) {
+                // Prior-move fail-low refutation bonus: opponent's previous quiet move refuted all replies!
+                Move pm = move_stack[ply - 1];
+                update_stat(history[~pos.side][move_from(pm)][move_to(pm)], std::min(600, depth * 60));
+            }
             if (!in_chk && (best_move == MOVE_NONE || !move_is_tactical(best_move)) &&
                 std::abs(best_score) < MATE_BOUND &&
                 ((flag == TT_EXACT) || (flag == TT_LOWER && best_score > raw_eval) || (flag == TT_UPPER && best_score < raw_eval))) {
@@ -1291,7 +1362,8 @@ inline int run_uci_main(const EngineProfile& profile, int argc, char** argv) {
     tables::init();
     kpk::init();
 
-    SharedEngine shared;
+    auto shared_ptr = std::make_unique<SharedEngine>();
+    SharedEngine& shared = *shared_ptr;
     shared.profile = profile;
     shared.init_lmr();
     shared.tt.resize_mb(256);
@@ -1325,34 +1397,51 @@ inline int run_uci_main(const EngineProfile& profile, int argc, char** argv) {
     };
     ensure_workers(num_threads);
 
+    std::thread search_coord;
+    auto join_search = [&]() {
+        if (search_coord.joinable()) search_coord.join();
+    };
+
     std::string line;
     while (std::getline(std::cin, line)) {
         std::istringstream iss(line);
         std::string cmd;
         if (!(iss >> cmd)) continue;
 
-        if (cmd == "uci") {
+        if (cmd == "stop") {
+            shared.stop_flag.store(true, std::memory_order_relaxed);
+            join_search();
+        } else if (cmd == "uci") {
+            std::lock_guard<std::mutex> lk(shared.io_mutex);
             std::cout << "id name " << profile.id_name << "\n"
                       << "id author Antigravity\n"
                       << "option name Threads type spin default " << num_threads << " min 1 max 32\n"
                       << "option name Hash type spin default 256 min 4 max 1024\n"
                       << "option name OwnBook type check default true\n"
-                      << "info string NNUE " << (shared.net.loaded ? "LOADED (v4 King-Bucketed 4x768->512x2->8 SCReLU)" : "OFF (Fallback)") << "\n"
+                      << "info string NNUE " << (shared.net.loaded ? "LOADED (v5 Factorized 8x768->768x2->8 SCReLU)" : "OFF (Fallback)") << "\n"
                       << "uciok" << std::endl;
         } else if (cmd == "isready") {
+            join_search();
+            std::lock_guard<std::mutex> lk(shared.io_mutex);
             std::cout << "readyok" << std::endl;
         } else if (cmd == "ucinewgame") {
+            shared.stop_flag.store(true, std::memory_order_relaxed);
+            join_search();
             shared.tt.clear();
             workers.clear();
             ensure_workers(num_threads);
             book_seed ^= 0x9e3779b97f4a7c15ULL;
         } else if (cmd == "setoption") {
+            shared.stop_flag.store(true, std::memory_order_relaxed);
+            join_search();
             std::string tok, name, val;
             iss >> tok >> name >> tok >> val;
             if (name == "Threads") { num_threads = std::clamp(std::stoi(val), 1, 32); ensure_workers(num_threads); }
             else if (name == "Hash") shared.tt.resize_mb(std::clamp(std::stoi(val), 4, 1024));
             else if (name == "OwnBook") shared.use_book = (val == "true" || val == "1");
         } else if (cmd == "position") {
+            shared.stop_flag.store(true, std::memory_order_relaxed);
+            join_search();
             std::string sub;
             iss >> sub;
             if (sub == "startpos") {
@@ -1375,12 +1464,17 @@ inline int run_uci_main(const EngineProfile& profile, int argc, char** argv) {
                 while (iss >> mstr) root_pos.push_uci(mstr);
             }
         } else if (cmd == "perft") {
+            shared.stop_flag.store(true, std::memory_order_relaxed);
+            join_search();
             int d = 4; iss >> d;
             auto t0 = std::chrono::steady_clock::now();
             U64 n = root_pos.perft(d);
             double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             std::cout << "perft " << d << " nodes " << n << " time_ms " << std::fixed << std::setprecision(2) << ms << std::endl;
         } else if (cmd == "go") {
+            shared.stop_flag.store(true, std::memory_order_relaxed);
+            join_search();
+
             int movetime_ms = 1000, max_depth = 64;
             shared.has_deadline = false;
             shared.root_filter.clear();
@@ -1403,6 +1497,7 @@ inline int run_uci_main(const EngineProfile& profile, int argc, char** argv) {
             if (shared.use_book && from_startpos && shared.root_filter.empty() && root_pos.fullmove <= 12) {
                 Move bm = shared.opening_book.probe(root_pos, book_seed ^ root_pos.key);
                 if (bm != MOVE_NONE) {
+                    std::lock_guard<std::mutex> lk(shared.io_mutex);
                     std::cout << "info depth 1 seldepth 1 score cp 20 nodes 1 nps 1000 time 1 pv "
                               << move_to_uci(bm) << "\nbestmove " << move_to_uci(bm) << std::endl;
                     continue;
@@ -1417,43 +1512,52 @@ inline int run_uci_main(const EngineProfile& profile, int argc, char** argv) {
             shared.stop_flag.store(false, std::memory_order_relaxed);
             shared.global_nodes.store(0, std::memory_order_relaxed);
             shared.tt.next_gen();
-
             ensure_workers(num_threads);
-            std::vector<std::thread> threads;
-            std::vector<Move> best_moves(num_threads, MOVE_NONE);
-            std::vector<int> best_scores(num_threads, 0);
-            std::vector<int> best_depths(num_threads, 0);
-            std::vector<std::vector<Move>> best_pvs(num_threads);
 
-            for (int t = 0; t < num_threads; ++t) workers[t]->pos = root_pos;
-            for (int t = 1; t < num_threads; ++t) {
-                threads.emplace_back([&, t]() {
-                    workers[t]->search_root(max_depth, best_moves[t], best_scores[t], best_depths[t], best_pvs[t]);
-                });
-            }
-            workers[0]->search_root(max_depth, best_moves[0], best_scores[0], best_depths[0], best_pvs[0]);
+            search_coord = std::thread([&, root_pos, max_depth, t_start, num_threads]() {
+                std::vector<std::thread> threads;
+                std::vector<Move> best_moves(num_threads, MOVE_NONE);
+                std::vector<int> best_scores(num_threads, 0);
+                std::vector<int> best_depths(num_threads, 0);
+                std::vector<std::vector<Move>> best_pvs(num_threads);
+
+                for (int t = 0; t < num_threads; ++t) workers[t]->pos = root_pos;
+                for (int t = 1; t < num_threads; ++t) {
+                    threads.emplace_back([&, t]() {
+                        workers[t]->search_root(max_depth, best_moves[t], best_scores[t], best_depths[t], best_pvs[t]);
+                    });
+                }
+                workers[0]->search_root(max_depth, best_moves[0], best_scores[0], best_depths[0], best_pvs[0]);
+                shared.stop_flag.store(true, std::memory_order_relaxed);
+                for (auto& th : threads) th.join();
+
+                int wt = select_best_thread(shared, root_pos, best_moves, best_scores, best_depths);
+                int max_sel = 0;
+                for (int t = 0; t < num_threads; ++t) max_sel = std::max(max_sel, workers[t]->seldepth);
+
+                double elapsed_s = std::max(0.001, std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count());
+                U64 total_nodes = shared.global_nodes.load(std::memory_order_relaxed);
+                U64 nps = U64(double(total_nodes) / elapsed_s);
+
+                std::lock_guard<std::mutex> lk(shared.io_mutex);
+                std::cout << "info depth " << best_depths[wt] << " seldepth " << max_sel << " score ";
+                if (std::abs(best_scores[wt]) > MATE_BOUND) {
+                    int mm = (MATE_SCORE - std::abs(best_scores[wt]) + 1) / 2;
+                    std::cout << "mate " << (best_scores[wt] > 0 ? mm : -mm);
+                } else std::cout << "cp " << best_scores[wt];
+                std::cout << " nodes " << total_nodes << " nps " << nps << " time " << int(elapsed_s * 1000.0) << " pv";
+                for (Move pm : best_pvs[wt]) std::cout << " " << move_to_uci(pm);
+                std::cout << "\nbestmove " << move_to_uci(best_moves[wt]) << std::endl;
+            });
+        } else if (cmd == "quit") {
             shared.stop_flag.store(true, std::memory_order_relaxed);
-            for (auto& th : threads) th.join();
-
-            int wt = select_best_thread(shared, root_pos, best_moves, best_scores, best_depths);
-            int max_sel = 0;
-            for (int t = 0; t < num_threads; ++t) max_sel = std::max(max_sel, workers[t]->seldepth);
-
-            double elapsed_s = std::max(0.001, std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count());
-            U64 total_nodes = shared.global_nodes.load(std::memory_order_relaxed);
-            U64 nps = U64(double(total_nodes) / elapsed_s);
-
-            std::cout << "info depth " << best_depths[wt] << " seldepth " << max_sel << " score ";
-            if (std::abs(best_scores[wt]) > MATE_BOUND) {
-                int mm = (MATE_SCORE - std::abs(best_scores[wt]) + 1) / 2;
-                std::cout << "mate " << (best_scores[wt] > 0 ? mm : -mm);
-            } else std::cout << "cp " << best_scores[wt];
-            std::cout << " nodes " << total_nodes << " nps " << nps << " time " << int(elapsed_s * 1000.0) << " pv";
-            for (Move pm : best_pvs[wt]) std::cout << " " << move_to_uci(pm);
-            std::cout << "\nbestmove " << move_to_uci(best_moves[wt]) << std::endl;
-        } else if (cmd == "quit") break;
+            join_search();
+            break;
+        }
     }
+    shared.stop_flag.store(true, std::memory_order_relaxed);
+    join_search();
     return 0;
 }
 
-} // namespace engine_v4
+} // namespace engine_v5

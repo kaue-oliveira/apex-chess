@@ -1,15 +1,16 @@
 #pragma once
 /*
- * nnue.hpp — Frontier Hand-Crafted AVX2 King-Bucketed Multi-Output SCReLU NNUE v4
+ * nnue.hpp — Frontier Hand-Crafted AVX2 8-King-Bucket Multi-Output SCReLU NNUE v5
  *
- * Architecture: (4 King Buckets x 768 -> 512) x 2 -> 8 Material Output Buckets
+ * Architecture: (8 King Buckets x 768 -> 768) x 2 -> 8 Material Output Buckets
+ *   - Trained with Virtual Factorized Base + King-Bucket Delta (folded at export -> 0 runtime cost!)
  *   - Horizontal King Mirroring (own king always mapped to files e..h -> 2x data efficiency!)
- *   - 4 King Buckets per perspective (castled corner / back-rank center / ranks 3-4 / active ranks 5-8)
- *   - 512 int16 hidden neurons per perspective with O(1) incremental AVX2 updates
+ *   - 8 King Buckets per perspective (g1/h1, e1/f1, g2/h2, e2/f2, rank3, rank4, ranks5-6, ranks7-8)
+ *   - 768 int16 hidden neurons per perspective with Lazy O(1) incremental AVX2 updates
  *   - 8 Output Buckets indexed by piece count (opening -> middlegame -> late endgame specialization!)
- *   - SCReLU activation: clamp(x, 0, 255)^2 using ultra-fast AVX2 _mm256_madd_epi16 (16 MACs/2 ops!)
+ *   - SCReLU activation: clamp(x, 0, 255)^2 using ultra-fast AVX2 _mm256_madd_epi16
  *   - 100% portable fallback when AVX2 is not present on another CPU
- *   - Binary format v2 (~3.1 MB), trained 100% locally by our own C++ self-play pipeline!
+ *   - Binary format v3 (~9.4 MB), trained 100% locally by our own C++ self-play pipeline!
  */
 
 #include "chess_core.hpp"
@@ -32,25 +33,28 @@ namespace nnue {
 
 using namespace chess;
 
-constexpr int NUM_KING_BUCKETS   = 4;
+constexpr int NUM_KING_BUCKETS   = 8;
 constexpr int BASE_FEATURES      = 768; // 2 * 6 * 64
-constexpr int INPUT_SIZE         = NUM_KING_BUCKETS * BASE_FEATURES; // 3072
-constexpr int HIDDEN_SIZE        = 512; // multiple of 16 for AVX2
+constexpr int INPUT_SIZE         = NUM_KING_BUCKETS * BASE_FEATURES; // 6144
+constexpr int HIDDEN_SIZE        = 768; // multiple of 16 for AVX2
 constexpr int NUM_OUTPUT_BUCKETS = 8;
 
 constexpr int QA = 255;
 constexpr int QB = 64;
 constexpr int EVAL_SCALE = 400;
 constexpr uint32_t MAGIC   = 0x4E4E5545u; // "NNUE"
-constexpr uint32_t VERSION = 2u;          // v4 King-Bucketed Multi-Output SCReLU
+constexpr uint32_t VERSION = 3u;          // v5 Factorized 8-King-Bucket 768x2->8 SCReLU
 
-// Map oriented & mirrored king square (file 4..7, rank 0..7) to bucket 0..3
+// Map oriented & mirrored king square (file 4..7, rank 0..7) to bucket 0..7
 inline constexpr int king_bucket_mirrored(int oks_m) {
     int r = sq_rank(oks_m);
     int f = sq_file(oks_m);
-    if (r <= 1) return (f >= 6) ? 0 : 1; // 0: castled corner (g1/h1/g2/h2), 1: center (e1/f1/e2/f2)
-    if (r <= 3) return 2;                // 2: ranks 3-4
-    return 3;                            // 3: ranks 5-8 active king
+    if (r == 0) return (f >= 6) ? 0 : 1; // 0: g1/h1 castled, 1: e1/f1 back-rank center
+    if (r == 1) return (f >= 6) ? 2 : 3; // 2: g2/h2 luft/fianchetto, 3: e2/f2 2nd-rank center
+    if (r == 2) return 4;                // 4: rank 3
+    if (r == 3) return 5;                // 5: rank 4
+    if (r <= 5) return 6;                // 6: ranks 5-6 active endgame king
+    return 7;                            // 7: ranks 7-8 penetrating endgame king
 }
 
 inline constexpr int king_mirror(Color persp, int own_ksq) {
@@ -83,7 +87,7 @@ struct alignas(64) Network {
     bool loaded = false;
     alignas(64) int16_t ft_weights[INPUT_SIZE][HIDDEN_SIZE]{};
     alignas(64) int16_t ft_bias[HIDDEN_SIZE]{};
-    alignas(64) int16_t out_weights[NUM_OUTPUT_BUCKETS][2 * HIDDEN_SIZE]{}; // [ob][0..511=stm, 512..1023=nstm]
+    alignas(64) int16_t out_weights[NUM_OUTPUT_BUCKETS][2 * HIDDEN_SIZE]{}; // [ob][0..767=stm, 768..1535=nstm]
     int32_t out_bias[NUM_OUTPUT_BUCKETS]{};
 
     bool load(const std::string& path) {
@@ -266,7 +270,6 @@ struct alignas(64) Accumulator {
         }
     }
 
-    // Call AFTER pos.make_move(m, u) so `pos` has the post-move board state if king-bucket refresh is needed!
     void apply_move(
         const Accumulator& prev,
         const Network& net,
@@ -284,13 +287,11 @@ struct alignas(64) Accumulator {
         int wksq_post = post_pos.king_sq(WHITE);
         int bksq_post = post_pos.king_sq(BLACK);
         int ksq_post[2] = {wksq_post, bksq_post};
-
         bool moved_is_king = (piece_type(moved) == KING);
 
         for (int persp = 0; persp < 2; ++persp) {
             Color pc = Color(persp);
             if (moved_is_king && pc == us) {
-                // Check if king changed mirror half or bucket
                 if (king_mirror(pc, from) != king_mirror(pc, to) ||
                     king_bucket(pc, from) != king_bucket(pc, to)) {
                     refresh_perspective(net, post_pos, pc);
@@ -325,8 +326,7 @@ struct alignas(64) Accumulator {
         }
     }
 
-    // Ultra-fast AVX2 SCReLU Forward Pass using _mm256_madd_epi16 (~40ns!)
-    // Requires |out_weights| <= 127 (guaranteed by trainer clamping [-1.98, 1.98] * QB=64).
+    // Ultra-fast AVX2 SCReLU Forward Pass using _mm256_madd_epi16 (~55ns for 768!)
     inline int evaluate(const Network& net, Color stm, int piece_count) const {
         const int ob = output_bucket(piece_count);
         const int16_t* us_acc   = v[stm];

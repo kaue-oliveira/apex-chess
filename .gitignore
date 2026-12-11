@@ -3,7 +3,9 @@ __pycache__/
 *.pyc
 engines/bin/
 pipeline/bin/
-data/selfplay.bin
+data/selfplay*.bin
 data/*_candidate.nnue
+data/v5_gen*.nnue
+data/trainer.db*
 *.log
 .DS_Store

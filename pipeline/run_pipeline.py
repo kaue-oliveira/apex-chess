@@ -34,9 +34,9 @@ def main():
     parser = argparse.ArgumentParser(description="Iterative Self-Play + SCReLU NNUE Training Pipeline")
     parser.add_argument("--generations", type=int, default=1, help="Number of RL self-play generations")
     parser.add_argument("--samples", type=int, default=500000, help="New self-play positions per generation")
-    parser.add_argument("--nodes", type=int, default=14000, help="Search nodes per move during self-play")
-    parser.add_argument("--epochs", type=int, default=28, help="Training epochs per generation")
-    parser.add_argument("--batch", type=int, default=8192, help="Mini-batch size for NNUE training")
+    parser.add_argument("--nodes", type=int, default=16000, help="Search nodes per move during self-play")
+    parser.add_argument("--epochs", type=int, default=20, help="Training epochs per generation")
+    parser.add_argument("--batch", type=int, default=16384, help="Mini-batch size for NNUE training")
     parser.add_argument("--threads", type=int, default=os.cpu_count() or 4, help="CPU threads to use")
     parser.add_argument("--arena-pairs", type=int, default=6, help="Opening pairs (2x games) for promotion test")
     parser.add_argument("--arena-ms", type=int, default=150, help="Movetime (ms) in promotion match")
@@ -69,7 +69,7 @@ def main():
             dg_cmd += ["--nnue", valkyrie_nnue]
         run_cmd(dg_cmd)
 
-        # 2. Train Valkyrie-X candidate NNUE (dynamic WDL blend 0.35)
+        # 2. Train Valkyrie-X v5 candidate NNUE (low-WDL blend 0.07)
         cand_v = os.path.join(DATA_DIR, "valkyrie_candidate.nnue")
         tv_cmd = [
             TRAIN_BIN,
@@ -78,14 +78,14 @@ def main():
             "--epochs", str(args.epochs),
             "--batch", str(args.batch),
             "--threads", str(args.threads),
-            "--wdl", "0.08",
+            "--wdl", "0.07",
             "--seed", str(100 + gen),
         ]
         if os.path.exists(valkyrie_nnue):
-            tv_cmd += ["--init", valkyrie_nnue, "--lr", "0.002"]
+            tv_cmd += ["--init", valkyrie_nnue, "--lr", "0.0025"]
         run_cmd(tv_cmd)
 
-        # 3. Train Titan-AB candidate NNUE (positional blend 0.20, different seed)
+        # 3. Train Titan-AB v5 candidate NNUE (positional blend 0.03, different seed)
         cand_t = os.path.join(DATA_DIR, "titan_candidate.nnue")
         tt_cmd = [
             TRAIN_BIN,
@@ -94,14 +94,14 @@ def main():
             "--epochs", str(args.epochs),
             "--batch", str(args.batch),
             "--threads", str(args.threads),
-            "--wdl", "0.04",
+            "--wdl", "0.03",
             "--seed", str(500 + gen),
         ]
         if os.path.exists(titan_nnue):
-            tt_cmd += ["--init", titan_nnue, "--lr", "0.002"]
+            tt_cmd += ["--init", titan_nnue, "--lr", "0.0025"]
         run_cmd(tt_cmd)
 
-        # 3b. Train Tal-Romantic candidate NNUE (win-seeking WDL blend 0.50!)
+        # 3b. Train Tal-Romantic v5 candidate NNUE (sharp romantic WDL blend 0.11)
         cand_r = os.path.join(DATA_DIR, "tal_candidate.nnue")
         tr_cmd = [
             TRAIN_BIN,
@@ -110,11 +110,11 @@ def main():
             "--epochs", str(args.epochs),
             "--batch", str(args.batch),
             "--threads", str(args.threads),
-            "--wdl", "0.12",
+            "--wdl", "0.11",
             "--seed", str(1960 + gen),
         ]
         if os.path.exists(tal_nnue):
-            tr_cmd += ["--init", tal_nnue, "--lr", "0.002"]
+            tr_cmd += ["--init", tal_nnue, "--lr", "0.0025"]
         run_cmd(tr_cmd)
 
         # 4. Promote (if first gen, promote directly; otherwise run Arena verification!)
