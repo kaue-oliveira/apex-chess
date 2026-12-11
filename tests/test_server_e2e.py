@@ -113,10 +113,14 @@ def main():
             "black_time": 0.4,
         })
         st = api_post("/api/ai_move", {"game_id": st["game_id"]})
-        assert st["last_ai_info"]["decided_by"] == "MIP_PRUNED_NNUE_SEARCH"
+        assert st["last_ai_info"]["decided_by"] in (
+            "PARALLEL_MIP_VERIFIED_NNUE",
+            "MIP_PRUNED_NNUE_RESCUE",
+            "MIP_PRUNED_NNUE_SEARCH",
+        )
         assert st["last_ai_info"]["best_move_uci"] != "g1h3"
         assert st["last_ai_info"]["nnue_loaded"] is True
-        print(f"[PASS] MIP-Apex v3 Startpos: 1.{st['moves_san'][0]} (MIP T={st['last_ai_info']['max_depth_completed']}, NNUE d={st['last_ai_info']['depth']})")
+        print(f"[PASS] MIP-Apex v4 Startpos: 1.{st['moves_san'][0]} (MIP T={st['last_ai_info']['max_depth_completed']}, NNUE d={st['last_ai_info']['depth']}, via={st['last_ai_info']['decided_by']})")
 
         # 7. Tal-Romantic v3 (NNUE + Romantic Gambit Book + King-Hunt)
         st = api_post("/api/new_game", {

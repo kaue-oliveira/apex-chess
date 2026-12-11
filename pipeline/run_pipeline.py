@@ -33,9 +33,10 @@ def run_cmd(cmd: list[str]):
 def main():
     parser = argparse.ArgumentParser(description="Iterative Self-Play + SCReLU NNUE Training Pipeline")
     parser.add_argument("--generations", type=int, default=1, help="Number of RL self-play generations")
-    parser.add_argument("--samples", type=int, default=300000, help="New self-play positions per generation")
-    parser.add_argument("--nodes", type=int, default=10000, help="Search nodes per move during self-play")
-    parser.add_argument("--epochs", type=int, default=30, help="Training epochs per generation")
+    parser.add_argument("--samples", type=int, default=500000, help="New self-play positions per generation")
+    parser.add_argument("--nodes", type=int, default=14000, help="Search nodes per move during self-play")
+    parser.add_argument("--epochs", type=int, default=28, help="Training epochs per generation")
+    parser.add_argument("--batch", type=int, default=8192, help="Mini-batch size for NNUE training")
     parser.add_argument("--threads", type=int, default=os.cpu_count() or 4, help="CPU threads to use")
     parser.add_argument("--arena-pairs", type=int, default=6, help="Opening pairs (2x games) for promotion test")
     parser.add_argument("--arena-ms", type=int, default=150, help="Movetime (ms) in promotion match")
@@ -75,8 +76,9 @@ def main():
             "--data", selfplay_path,
             "--out", cand_v,
             "--epochs", str(args.epochs),
+            "--batch", str(args.batch),
             "--threads", str(args.threads),
-            "--wdl", "0.35",
+            "--wdl", "0.08",
             "--seed", str(100 + gen),
         ]
         if os.path.exists(valkyrie_nnue):
@@ -90,8 +92,9 @@ def main():
             "--data", selfplay_path,
             "--out", cand_t,
             "--epochs", str(args.epochs),
+            "--batch", str(args.batch),
             "--threads", str(args.threads),
-            "--wdl", "0.20",
+            "--wdl", "0.04",
             "--seed", str(500 + gen),
         ]
         if os.path.exists(titan_nnue):
@@ -105,8 +108,9 @@ def main():
             "--data", selfplay_path,
             "--out", cand_r,
             "--epochs", str(args.epochs),
+            "--batch", str(args.batch),
             "--threads", str(args.threads),
-            "--wdl", "0.50",
+            "--wdl", "0.12",
             "--seed", str(1960 + gen),
         ]
         if os.path.exists(tal_nnue):

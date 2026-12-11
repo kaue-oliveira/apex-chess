@@ -1,4 +1,4 @@
-"""Interactive Chess Arena Server — Exact MIP Solver + Titan-AB v2 + Valkyrie-X v2.
+"""Interactive Chess Arena Server — MIP-Apex v4 + Valkyrie-X v4 + Titan-AB v4 + Tal-Romantic v4 + Exact MIP (.md).
 
 Run with:
     .venv/bin/python app.py

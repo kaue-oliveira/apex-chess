@@ -128,8 +128,8 @@ def elo_diff_and_ci(wins: int, draws: int, losses: int) -> Tuple[float, float]:
     w_p, d_p, l_p = wins / n, draws / n, losses / n
     var = w_p * (1.0 - score) ** 2 + d_p * (0.5 - score) ** 2 + l_p * (0.0 - score) ** 2
     se = math.sqrt(var / n)
-    lo = max(0.001, score - 1.96 * se)
-    hi = min(0.999, score + 1.96 * se)
+    lo = max(0.001, min(0.999, score - 1.96 * se))
+    hi = max(0.001, min(0.999, score + 1.96 * se))
     elo_lo = -400.0 * math.log10(1.0 / lo - 1.0)
     elo_hi = -400.0 * math.log10(1.0 / hi - 1.0)
     return elo, 0.5 * (elo_hi - elo_lo)

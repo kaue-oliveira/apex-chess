@@ -298,10 +298,10 @@ struct SelfPlayWorker {
     }
 
     inline int evaluate(int ply) const {
-        int hce = eval_hce(pos);
-        if (!use_nnue) return hce;
-        int nn = acc_stack[ply].evaluate(GLOBAL_NET, pos.side);
-        return (nn * 65 + hce * 35) / 100;
+        if (use_nnue) {
+            return acc_stack[ply].evaluate(GLOBAL_NET, pos.side, popcount(pos.occ[BOTH]));
+        }
+        return eval_hce(pos);
     }
 
     static constexpr int MVV[7] = {100, 320, 330, 500, 950, 20000, 0};
@@ -341,7 +341,7 @@ struct SelfPlayWorker {
             Piece cap = pos.board[move_to(m)];
             Color us = pos.side;
             if (!pos.make_move(m, u)) continue;
-            if (use_nnue) acc_stack[ply + 1].apply_move(acc_stack[ply], GLOBAL_NET, us, m, moved, cap);
+            if (use_nnue) acc_stack[ply + 1].apply_move(acc_stack[ply], GLOBAL_NET, pos, us, m, moved, cap);
             legal++;
             int sc = -qsearch(-beta, -alpha, ply + 1);
             pos.unmake_legal_move(m, u);
@@ -429,7 +429,7 @@ struct SelfPlayWorker {
             Piece cap = pos.board[move_to(m)];
             Color us = pos.side;
             if (!pos.make_move(m, u)) continue;
-            if (use_nnue) acc_stack[ply + 1].apply_move(acc_stack[ply], GLOBAL_NET, us, m, moved, cap);
+            if (use_nnue) acc_stack[ply + 1].apply_move(acc_stack[ply], GLOBAL_NET, pos, us, m, moved, cap);
             legal++;
             bool gchk = pos.in_check();
             int nd = depth - 1 + (gchk ? 1 : 0);

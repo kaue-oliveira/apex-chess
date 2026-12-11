@@ -989,6 +989,171 @@ public:
         }
     }
 
+    // Quiet-only pseudo-legal move generator (for staged lazy move picking!)
+    void generate_quiets(MoveList& ml) const {
+        ml.count = 0;
+        Color us = side;
+        U64 empty = ~occ[BOTH];
+
+        // 1. Quiet pawn pushes (excluding promotions, which are in tactical stage)
+        U64 pawns = pieces(us, PAWN);
+        if (us == WHITE) {
+            U64 normal = pawns & ~RANK_7;
+            U64 push1 = (normal << 8) & empty;
+            U64 push2 = ((push1 & RANK_3) << 8) & empty;
+            while (push1) { int to = pop_lsb(push1); ml.add(encode_move(to - 8, to, MF_QUIET)); }
+            while (push2) { int to = pop_lsb(push2); ml.add(encode_move(to - 16, to, MF_DOUBLE_PUSH)); }
+            // Underpromotions R/B (Q & N are generated in tactical stage)
+            U64 promo_rank = pawns & RANK_7;
+            if (promo_rank) {
+                U64 pp = (promo_rank << 8) & empty;
+                while (pp) {
+                    int to = pop_lsb(pp);
+                    ml.add(encode_move(to - 8, to, MF_PROMO_R));
+                    ml.add(encode_move(to - 8, to, MF_PROMO_B));
+                }
+            }
+        } else {
+            U64 normal = pawns & ~RANK_2;
+            U64 push1 = (normal >> 8) & empty;
+            U64 push2 = ((push1 & RANK_6) >> 8) & empty;
+            while (push1) { int to = pop_lsb(push1); ml.add(encode_move(to + 8, to, MF_QUIET)); }
+            while (push2) { int to = pop_lsb(push2); ml.add(encode_move(to + 16, to, MF_DOUBLE_PUSH)); }
+            U64 promo_rank = pawns & RANK_2;
+            if (promo_rank) {
+                U64 pp = (promo_rank >> 8) & empty;
+                while (pp) {
+                    int to = pop_lsb(pp);
+                    ml.add(encode_move(to + 8, to, MF_PROMO_R));
+                    ml.add(encode_move(to + 8, to, MF_PROMO_B));
+                }
+            }
+        }
+
+        // 2. Knights
+        U64 knights = pieces(us, KNIGHT);
+        while (knights) {
+            int from = pop_lsb(knights);
+            U64 quiets = tables::KNIGHT_ATK[from] & empty;
+            while (quiets) { int to = pop_lsb(quiets); ml.add(encode_move(from, to, MF_QUIET)); }
+        }
+        // 3. Bishops
+        U64 bishops = pieces(us, BISHOP);
+        while (bishops) {
+            int from = pop_lsb(bishops);
+            U64 quiets = tables::bishop_attacks(from, occ[BOTH]) & empty;
+            while (quiets) { int to = pop_lsb(quiets); ml.add(encode_move(from, to, MF_QUIET)); }
+        }
+        // 4. Rooks
+        U64 rooks = pieces(us, ROOK);
+        while (rooks) {
+            int from = pop_lsb(rooks);
+            U64 quiets = tables::rook_attacks(from, occ[BOTH]) & empty;
+            while (quiets) { int to = pop_lsb(quiets); ml.add(encode_move(from, to, MF_QUIET)); }
+        }
+        // 5. Queens
+        U64 queens = pieces(us, QUEEN);
+        while (queens) {
+            int from = pop_lsb(queens);
+            U64 quiets = tables::queen_attacks(from, occ[BOTH]) & empty;
+            while (quiets) { int to = pop_lsb(quiets); ml.add(encode_move(from, to, MF_QUIET)); }
+        }
+        // 6. King + Castling
+        int ksq = king_sq(us);
+        U64 kquiets = tables::KING_ATK[ksq] & empty;
+        while (kquiets) { int to = pop_lsb(kquiets); ml.add(encode_move(ksq, to, MF_QUIET)); }
+
+        if (us == WHITE) {
+            if ((castle & 1) && !(occ[BOTH] & 0x60ULL)) {
+                if (!is_attacked_by(4, BLACK) && !is_attacked_by(5, BLACK) && !is_attacked_by(6, BLACK))
+                    ml.add(encode_move(4, 6, MF_KCASTLE));
+            }
+            if ((castle & 2) && !(occ[BOTH] & 0x0EULL)) {
+                if (!is_attacked_by(4, BLACK) && !is_attacked_by(3, BLACK) && !is_attacked_by(2, BLACK))
+                    ml.add(encode_move(4, 2, MF_QCASTLE));
+            }
+        } else {
+            if ((castle & 4) && !(occ[BOTH] & (0x60ULL << 56))) {
+                if (!is_attacked_by(60, WHITE) && !is_attacked_by(61, WHITE) && !is_attacked_by(62, WHITE))
+                    ml.add(encode_move(60, 62, MF_KCASTLE));
+            }
+            if ((castle & 8) && !(occ[BOTH] & (0x0EULL << 56))) {
+                if (!is_attacked_by(60, WHITE) && !is_attacked_by(59, WHITE) && !is_attacked_by(58, WHITE))
+                    ml.add(encode_move(60, 58, MF_QCASTLE));
+            }
+        }
+    }
+
+    // Fast O(1) pseudo-legal move validation (for TT move, Killers, Countermoves before movegen!)
+    inline bool is_pseudo_legal(Move m) const {
+        if (m == MOVE_NONE) return false;
+        int from = move_from(m);
+        int to = move_to(m);
+        U16 flag = move_flag(m);
+        Piece moved = board[from];
+        if (moved == NO_PIECE || piece_color(moved) != side) return false;
+
+        PieceType pt = piece_type(moved);
+        Piece dst = board[to];
+        Color us = side;
+        Color them = ~us;
+
+        if (flag == MF_KCASTLE) {
+            if (pt != KING) return false;
+            if (us == WHITE) {
+                return from == 4 && to == 6 && (castle & 1) && !(occ[BOTH] & 0x60ULL) &&
+                       !is_attacked_by(4, BLACK) && !is_attacked_by(5, BLACK) && !is_attacked_by(6, BLACK);
+            }
+            return from == 60 && to == 62 && (castle & 4) && !(occ[BOTH] & (0x60ULL << 56)) &&
+                   !is_attacked_by(60, WHITE) && !is_attacked_by(61, WHITE) && !is_attacked_by(62, WHITE);
+        }
+        if (flag == MF_QCASTLE) {
+            if (pt != KING) return false;
+            if (us == WHITE) {
+                return from == 4 && to == 2 && (castle & 2) && !(occ[BOTH] & 0x0EULL) &&
+                       !is_attacked_by(4, BLACK) && !is_attacked_by(3, BLACK) && !is_attacked_by(2, BLACK);
+            }
+            return from == 60 && to == 58 && (castle & 8) && !(occ[BOTH] & (0x0EULL << 56)) &&
+                   !is_attacked_by(60, WHITE) && !is_attacked_by(59, WHITE) && !is_attacked_by(58, WHITE);
+        }
+        if (flag == MF_EP) {
+            return pt == PAWN && to == int(ep_sq) && dst == NO_PIECE &&
+                   (tables::PAWN_ATK[them][to] & sq_bb(from)) != 0;
+        }
+
+        // Capture vs non-capture flag consistency
+        bool is_cap = (flag & 4) != 0;
+        if (is_cap) {
+            if (dst == NO_PIECE || piece_color(dst) != them || piece_type(dst) == KING) return false;
+        } else {
+            if (dst != NO_PIECE) return false;
+        }
+
+        if (pt == PAWN) {
+            int fr = sq_rank(from), tr = sq_rank(to);
+            bool is_promo = (flag & 8) != 0;
+            if (is_promo != (tr == 0 || tr == 7)) return false;
+            if (flag == MF_DOUBLE_PUSH) {
+                if (us == WHITE) return fr == 1 && to == from + 16 && board[from + 8] == NO_PIECE;
+                return fr == 6 && to == from - 16 && board[from - 8] == NO_PIECE;
+            }
+            if (is_cap) {
+                return (tables::PAWN_ATK[us][from] & sq_bb(to)) != 0;
+            }
+            return to == (us == WHITE ? from + 8 : from - 8);
+        }
+
+        if ((flag & 8) != 0 || flag == MF_DOUBLE_PUSH) return false;
+
+        U64 to_bb = sq_bb(to);
+        if (pt == KNIGHT) return (tables::KNIGHT_ATK[from] & to_bb) != 0;
+        if (pt == KING)   return (tables::KING_ATK[from] & to_bb) != 0;
+        if (pt == BISHOP) return (tables::bishop_attacks(from, occ[BOTH]) & to_bb) != 0;
+        if (pt == ROOK)   return (tables::rook_attacks(from, occ[BOTH]) & to_bb) != 0;
+        if (pt == QUEEN)  return (tables::queen_attacks(from, occ[BOTH]) & to_bb) != 0;
+        return false;
+    }
+
     // Parse and apply a UCI move string
     bool push_uci(const std::string& uci) {
         MoveList ml;

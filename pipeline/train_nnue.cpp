@@ -1,12 +1,12 @@
 /*
- * pipeline/train_nnue.cpp — 100% Hand-Crafted Multi-Threaded C++ SCReLU NNUE Trainer
+ * pipeline/train_nnue.cpp — AVX2/FMA Multi-Threaded C++ SCReLU NNUE v4 Trainer
  *
- * Trains our (768 -> 256)x2 -> 1 perspective SCReLU NNUE using:
- *  - Exact Bullet/Stockfish Sigmoid-MSE Loss blending deep search score + game WDL
- *  - Sparse Feature Transformer backprop (only active ~20-32 piece features updated)
- *  - Multi-threaded parallel batch gradient reduction across all CPU cores
- *  - AdamW optimizer with Cosine Annealing learning rate schedule & weight clamping
- *  - Exact int16 quantization matching engines/cpp/nnue.hpp
+ * Trains our (4 King Buckets x 768 -> 512) x 2 -> 8 Output Buckets SCReLU NNUE:
+ *  - Horizontal King Mirroring + 4 King Buckets + 8 Material-Phase Output Buckets
+ *  - Hand-written AVX2/FMA inner loops (8 floats/instruction across all CPU cores!)
+ *  - Sparse Feature Transformer backprop (only active pieces updated per position)
+ *  - Exact Bullet/Stockfish Sigmoid-MSE Loss blending search score + game WDL
+ *  - AdamW + Cosine Annealing + exact int16 quantization (|out_w_q| <= 127 for madd_epi16!)
  */
 
 #include "../engines/cpp/chess_core.hpp"
@@ -24,6 +24,13 @@
 #include <thread>
 #include <vector>
 
+#if defined(__AVX2__)
+#include <immintrin.h>
+#define TR_AVX2 1
+#else
+#define TR_AVX2 0
+#endif
+
 using namespace chess;
 
 struct alignas(32) TrainingSample {
@@ -36,24 +43,25 @@ struct alignas(32) TrainingSample {
 };
 static_assert(sizeof(TrainingSample) == 32, "TrainingSample must be 32 bytes");
 
-constexpr int INP = nnue::INPUT_SIZE;    // 768
-constexpr int HID = nnue::HIDDEN_SIZE;   // 256
-constexpr int OUT_W = 2 * HID;           // 512
+constexpr int INP   = nnue::INPUT_SIZE;          // 3072
+constexpr int HID   = nnue::HIDDEN_SIZE;         // 512
+constexpr int N_OB  = nnue::NUM_OUTPUT_BUCKETS;  // 8
+constexpr int OUT_W = 2 * HID;                   // 1024
 
 struct Gradients {
     std::vector<float> ft_w;
     std::vector<float> ft_b;
-    std::vector<float> out_w;
-    float out_b = 0.0f;
+    std::vector<float> out_w; // N_OB * OUT_W
+    float out_b[N_OB]{};
     double loss_sum = 0.0;
 
-    Gradients() : ft_w(INP * HID, 0.0f), ft_b(HID, 0.0f), out_w(OUT_W, 0.0f) {}
+    Gradients() : ft_w(INP * HID, 0.0f), ft_b(HID, 0.0f), out_w(N_OB * OUT_W, 0.0f) {}
 
     void zero() {
         std::fill(ft_w.begin(), ft_w.end(), 0.0f);
         std::fill(ft_b.begin(), ft_b.end(), 0.0f);
         std::fill(out_w.begin(), out_w.end(), 0.0f);
-        out_b = 0.0f;
+        std::memset(out_b, 0, sizeof(out_b));
         loss_sum = 0.0;
     }
 };
@@ -67,16 +75,38 @@ inline float sigmoidf(float x) {
     return 1.0f / (1.0f + std::exp(-x));
 }
 
-inline void extract_features(const TrainingSample& s, int* wf, int* bf, int& nfeat) {
+inline void vec_add(float* __restrict__ dst, const float* __restrict__ src, int n) {
+#if TR_AVX2
+    for (int i = 0; i < n; i += 8) {
+        __m256 a = _mm256_loadu_ps(dst + i);
+        __m256 b = _mm256_loadu_ps(src + i);
+        _mm256_storeu_ps(dst + i, _mm256_add_ps(a, b));
+    }
+#else
+    for (int i = 0; i < n; ++i) dst[i] += src[i];
+#endif
+}
+
+inline void extract_features(const TrainingSample& s, int* wf, int* bf, int& nfeat, int& ob) {
     U64 b = s.occ;
+    int sqs[32];
+    Piece pcs[32];
+    int wksq = 4, bksq = 60;
     nfeat = 0;
     while (b && nfeat < 32) {
         int sq = pop_lsb(b);
         uint8_t raw = (nfeat & 1) ? (s.pcs[nfeat >> 1] >> 4) : (s.pcs[nfeat >> 1] & 0xF);
         Piece pc = Piece(raw);
-        wf[nfeat] = nnue::feature_idx(WHITE, pc, sq);
-        bf[nfeat] = nnue::feature_idx(BLACK, pc, sq);
+        sqs[nfeat] = sq;
+        pcs[nfeat] = pc;
+        if (pc == WK) wksq = sq;
+        else if (pc == BK) bksq = sq;
         nfeat++;
+    }
+    ob = nnue::output_bucket(nfeat);
+    for (int i = 0; i < nfeat; ++i) {
+        wf[i] = nnue::feature_idx(WHITE, wksq, pcs[i], sqs[i]);
+        bf[i] = nnue::feature_idx(BLACK, bksq, pcs[i], sqs[i]);
     }
 }
 
@@ -108,12 +138,12 @@ int main(int argc, char** argv) {
     std::string data_path = "data/selfplay.bin";
     std::string out_path  = "data/valkyrie.nnue";
     std::string init_path = "";
-    int epochs = 25;
-    int batch_size = 4096;
+    int epochs = 30;
+    int batch_size = 8192;
     int num_threads = std::max(1, int(std::thread::hardware_concurrency()));
-    float lr_start = 0.004f;
-    float lr_end   = 0.0003f;
-    float wdl_lambda = 0.35f; // blend 35% game outcome WDL + 65% deep search score
+    float lr_start = 0.0045f;
+    float lr_end   = 0.00025f;
+    float wdl_lambda = 0.35f;
     uint64_t seed = 42;
 
     for (int i = 1; i + 1 < argc; ++i) {
@@ -129,12 +159,8 @@ int main(int argc, char** argv) {
         else if (a == "--seed") seed = std::stoull(argv[++i]);
     }
 
-    // Load dataset
     std::ifstream in(data_path, std::ios::binary | std::ios::ate);
-    if (!in) {
-        std::cerr << "[train_nnue] Cannot open dataset: " << data_path << std::endl;
-        return 1;
-    }
+    if (!in) { std::cerr << "[train_nnue] Cannot open: " << data_path << std::endl; return 1; }
     size_t fsize = size_t(in.tellg());
     size_t n_total = fsize / sizeof(TrainingSample);
     in.seekg(0);
@@ -142,78 +168,84 @@ int main(int argc, char** argv) {
     in.read(reinterpret_cast<char*>(samples.data()), std::streamsize(n_total * sizeof(TrainingSample)));
     in.close();
 
-    if (n_total < 1000) {
-        std::cerr << "[train_nnue] Too few samples: " << n_total << std::endl;
-        return 1;
-    }
+    if (n_total < 1000) { std::cerr << "[train_nnue] Too few samples: " << n_total << std::endl; return 1; }
 
     std::mt19937_64 rng(seed);
     std::shuffle(samples.begin(), samples.end(), rng);
 
-    size_t n_val = std::max<size_t>(1000, n_total / 20);
+    size_t n_val = std::clamp<size_t>(n_total / 25, 2000, 25000);
     size_t n_train = n_total - n_val;
 
-    std::cout << "[train_nnue] Loaded " << n_total << " positions (" << n_train << " train, " << n_val
-              << " val) | threads=" << num_threads << " epochs=" << epochs << " wdl=" << wdl_lambda << std::endl;
+    std::cout << "[train_nnue v4] Loaded " << n_total << " positions (" << n_train << " train, " << n_val
+              << " val) | arch=(4x768->512)x2->8 | threads=" << num_threads
+              << " epochs=" << epochs << " wdl=" << wdl_lambda << std::endl;
 
-    // Initialize float32 weights (Kaiming/Xavier init or warm-start from existing .nnue)
     std::vector<float> ft_w(INP * HID, 0.0f);
     std::vector<float> ft_b(HID, 0.0f);
-    std::vector<float> out_w(OUT_W, 0.0f);
-    float out_b = 0.0f;
+    std::vector<float> out_w(N_OB * OUT_W, 0.0f);
+    std::vector<float> out_b(N_OB, 0.0f);
 
     nnue::Network warm;
     if (!init_path.empty() && warm.load(init_path)) {
-        std::cout << "[train_nnue] Warm-starting from " << init_path << std::endl;
+        std::cout << "[train_nnue v4] Warm-starting from " << init_path << std::endl;
         for (int f = 0; f < INP; ++f)
             for (int h = 0; h < HID; ++h)
                 ft_w[f * HID + h] = float(warm.ft_weights[f][h]) / float(nnue::QA);
         for (int h = 0; h < HID; ++h) ft_b[h] = float(warm.ft_bias[h]) / float(nnue::QA);
-        for (int i = 0; i < OUT_W; ++i) out_w[i] = float(warm.out_weights[i]) / float(nnue::QB);
-        out_b = float(warm.out_bias) / float(nnue::QA * nnue::QB);
+        for (int ob = 0; ob < N_OB; ++ob) {
+            for (int i = 0; i < OUT_W; ++i)
+                out_w[ob * OUT_W + i] = float(warm.out_weights[ob][i]) / float(nnue::QB);
+            out_b[ob] = float(warm.out_bias[ob]) / float(nnue::QA * nnue::QB);
+        }
     } else {
         std::normal_distribution<float> d_ft(0.0f, 1.0f / std::sqrt(32.0f * float(HID)));
         std::normal_distribution<float> d_out(0.0f, 1.0f / std::sqrt(float(OUT_W)));
-        for (float& x : ft_w) x = d_ft(rng);
+        // Shared initial base across all 4 king buckets so rare buckets start warm!
+        for (int bf = 0; bf < nnue::BASE_FEATURES; ++bf) {
+            for (int h = 0; h < HID; ++h) {
+                float val = d_ft(rng);
+                for (int kb = 0; kb < nnue::NUM_KING_BUCKETS; ++kb) {
+                    ft_w[(kb * nnue::BASE_FEATURES + bf) * HID + h] = val;
+                }
+            }
+        }
         for (float& x : ft_b) x = 0.05f;
-        for (float& x : out_w) x = d_out(rng);
-        out_b = 0.0f;
+        for (int i = 0; i < OUT_W; ++i) {
+            float val = d_out(rng);
+            for (int ob = 0; ob < N_OB; ++ob) out_w[ob * OUT_W + i] = val;
+        }
     }
 
-    AdamState st_ft_w(ft_w.size()), st_ft_b(ft_b.size()), st_out_w(out_w.size()), st_out_b(1);
+    AdamState st_ft_w(ft_w.size()), st_ft_b(ft_b.size()), st_out_w(out_w.size()), st_out_b(out_b.size());
     std::vector<Gradients> tgrads(num_threads);
     std::vector<size_t> order(n_train);
     for (size_t i = 0; i < n_train; ++i) order[i] = i;
 
     int step = 0;
     double best_val_loss = 1e9;
-    std::vector<float> best_ft_w = ft_w, best_ft_b = ft_b, best_out_w = out_w;
-    float best_out_b = out_b;
+    std::vector<float> best_ft_w = ft_w, best_ft_b = ft_b, best_out_w = out_w, best_out_b = out_b;
 
     auto eval_loss_range = [&](size_t start, size_t end) -> double {
         double total = 0.0;
-        float hw[HID], hb[HID];
-        int wf[32], bf[32], nf = 0;
+        alignas(32) float hw[HID], hb[HID];
+        int wf[32], bf[32], nf = 0, ob = 0;
         for (size_t idx = start; idx < end; ++idx) {
             const TrainingSample& s = samples[idx];
-            extract_features(s, wf, bf, nf);
+            extract_features(s, wf, bf, nf, ob);
             std::memcpy(hw, ft_b.data(), HID * sizeof(float));
             std::memcpy(hb, ft_b.data(), HID * sizeof(float));
             for (int k = 0; k < nf; ++k) {
-                const float* roww = &ft_w[wf[k] * HID];
-                const float* rowb = &ft_w[bf[k] * HID];
-                for (int h = 0; h < HID; ++h) {
-                    hw[h] += roww[h];
-                    hb[h] += rowb[h];
-                }
+                vec_add(hw, &ft_w[wf[k] * HID], HID);
+                vec_add(hb, &ft_w[bf[k] * HID], HID);
             }
             const float* us_h = (s.stm == WHITE) ? hw : hb;
             const float* th_h = (s.stm == WHITE) ? hb : hw;
-            float z = out_b;
+            const float* ow = &out_w[ob * OUT_W];
+            float z = out_b[ob];
             for (int h = 0; h < HID; ++h) {
                 float a = std::clamp(us_h[h], 0.0f, 1.0f);
                 float b = std::clamp(th_h[h], 0.0f, 1.0f);
-                z += (a * a) * out_w[h] + (b * b) * out_w[HID + h];
+                z += (a * a) * ow[h] + (b * b) * ow[HID + h];
             }
             float pred = sigmoidf(z);
             float stm_sc = (s.stm == WHITE) ? float(s.score) : float(-s.score);
@@ -250,32 +282,30 @@ int main(int argc, char** argv) {
 
                 threads.emplace_back([&, t, s0, s1]() {
                     Gradients& g = tgrads[t];
-                    float hw[HID], hb[HID], dus[HID], dth[HID];
-                    int wf[32], bf[32], nf = 0;
+                    alignas(32) float hw[HID], hb[HID], dus[HID], dth[HID];
+                    int wf[32], bf[32], nf = 0, ob = 0;
 
                     for (size_t k = s0; k < s1; ++k) {
                         const TrainingSample& s = samples[order[k]];
-                        extract_features(s, wf, bf, nf);
+                        extract_features(s, wf, bf, nf, ob);
 
                         std::memcpy(hw, ft_b.data(), HID * sizeof(float));
                         std::memcpy(hb, ft_b.data(), HID * sizeof(float));
                         for (int j = 0; j < nf; ++j) {
-                            const float* roww = &ft_w[wf[j] * HID];
-                            const float* rowb = &ft_w[bf[j] * HID];
-                            for (int h = 0; h < HID; ++h) {
-                                hw[h] += roww[h];
-                                hb[h] += rowb[h];
-                            }
+                            vec_add(hw, &ft_w[wf[j] * HID], HID);
+                            vec_add(hb, &ft_w[bf[j] * HID], HID);
                         }
 
                         const float* us_h = (s.stm == WHITE) ? hw : hb;
                         const float* th_h = (s.stm == WHITE) ? hb : hw;
+                        const float* ow = &out_w[ob * OUT_W];
+                        float* gow = &g.out_w[ob * OUT_W];
 
-                        float z = out_b;
+                        float z = out_b[ob];
                         for (int h = 0; h < HID; ++h) {
                             float a = std::clamp(us_h[h], 0.0f, 1.0f);
                             float b = std::clamp(th_h[h], 0.0f, 1.0f);
-                            z += (a * a) * out_w[h] + (b * b) * out_w[HID + h];
+                            z += (a * a) * ow[h] + (b * b) * ow[HID + h];
                         }
 
                         float pred = sigmoidf(z);
@@ -286,16 +316,16 @@ int main(int argc, char** argv) {
                         float diff = pred - tgt;
                         g.loss_sum += double(diff * diff);
                         float dz = 2.0f * diff * pred * (1.0f - pred);
-                        g.out_b += dz;
+                        g.out_b[ob] += dz;
 
                         for (int h = 0; h < HID; ++h) {
                             float au = std::clamp(us_h[h], 0.0f, 1.0f);
                             float at = std::clamp(th_h[h], 0.0f, 1.0f);
-                            g.out_w[h]       += dz * (au * au);
-                            g.out_w[HID + h] += dz * (at * at);
+                            gow[h]       += dz * (au * au);
+                            gow[HID + h] += dz * (at * at);
 
-                            float du = (us_h[h] > 0.0f && us_h[h] < 1.0f) ? (dz * out_w[h] * 2.0f * us_h[h]) : 0.0f;
-                            float dt = (th_h[h] > 0.0f && th_h[h] < 1.0f) ? (dz * out_w[HID + h] * 2.0f * th_h[h]) : 0.0f;
+                            float du = (us_h[h] > 0.0f && us_h[h] < 1.0f) ? (dz * ow[h] * 2.0f * us_h[h]) : 0.0f;
+                            float dt = (th_h[h] > 0.0f && th_h[h] < 1.0f) ? (dz * ow[HID + h] * 2.0f * th_h[h]) : 0.0f;
                             dus[h] = du;
                             dth[h] = dt;
                             g.ft_b[h] += du + dt;
@@ -304,26 +334,21 @@ int main(int argc, char** argv) {
                         const float* dw = (s.stm == WHITE) ? dus : dth;
                         const float* db = (s.stm == WHITE) ? dth : dus;
                         for (int j = 0; j < nf; ++j) {
-                            float* gw = &g.ft_w[wf[j] * HID];
-                            float* gb = &g.ft_w[bf[j] * HID];
-                            for (int h = 0; h < HID; ++h) {
-                                gw[h] += dw[h];
-                                gb[h] += db[h];
-                            }
+                            vec_add(&g.ft_w[wf[j] * HID], dw, HID);
+                            vec_add(&g.ft_w[bf[j] * HID], db, HID);
                         }
                     }
                 });
             }
             for (auto& th : threads) th.join();
 
-            // Reduce gradients into tgrads[0]
             Gradients& total_g = tgrads[0];
             for (int t = 1; t < num_threads; ++t) {
                 total_g.loss_sum += tgrads[t].loss_sum;
-                total_g.out_b += tgrads[t].out_b;
-                for (size_t i = 0; i < total_g.out_w.size(); ++i) total_g.out_w[i] += tgrads[t].out_w[i];
-                for (size_t i = 0; i < total_g.ft_b.size(); ++i) total_g.ft_b[i] += tgrads[t].ft_b[i];
-                for (size_t i = 0; i < total_g.ft_w.size(); ++i) total_g.ft_w[i] += tgrads[t].ft_w[i];
+                for (int ob = 0; ob < N_OB; ++ob) total_g.out_b[ob] += tgrads[t].out_b[ob];
+                vec_add(total_g.out_w.data(), tgrads[t].out_w.data(), int(total_g.out_w.size()));
+                vec_add(total_g.ft_b.data(),  tgrads[t].ft_b.data(),  int(total_g.ft_b.size()));
+                vec_add(total_g.ft_w.data(),  tgrads[t].ft_w.data(),  int(total_g.ft_w.size()));
             }
 
             ep_loss += total_g.loss_sum;
@@ -334,20 +359,18 @@ int main(int argc, char** argv) {
             float bc2 = 1.0f - std::pow(0.999f, float(step));
             float inv_b = 1.0f / float(bsz);
 
+            // Clamp ft_w to [-1.98, 1.98] and out_w to [-1.98, 1.98] (|out_w_q| <= 127 -> exact int16 madd_epi16!)
             adam_step(ft_w.data(), total_g.ft_w.data(), st_ft_w, ft_w.size(), lr, inv_b, 1e-4f, bc1, bc2, 1.98f);
             adam_step(ft_b.data(), total_g.ft_b.data(), st_ft_b, ft_b.size(), lr, inv_b, 0.0f,  bc1, bc2, 1.98f);
-            adam_step(out_w.data(), total_g.out_w.data(), st_out_w, out_w.size(), lr, inv_b, 1e-4f, bc1, bc2, 7.9f);
-            adam_step(&out_b, &total_g.out_b, st_out_b, 1, lr, inv_b, 0.0f, bc1, bc2, 7.9f);
+            adam_step(out_w.data(), total_g.out_w.data(), st_out_w, out_w.size(), lr, inv_b, 1e-4f, bc1, bc2, 1.98f);
+            adam_step(out_b.data(), total_g.out_b, st_out_b, out_b.size(), lr, inv_b, 0.0f, bc1, bc2, 7.9f);
         }
 
         double train_loss = ep_loss / double(ep_cnt);
         double val_loss = eval_loss_range(n_train, n_total);
         if (val_loss < best_val_loss) {
             best_val_loss = val_loss;
-            best_ft_w = ft_w;
-            best_ft_b = ft_b;
-            best_out_w = out_w;
-            best_out_b = out_b;
+            best_ft_w = ft_w; best_ft_b = ft_b; best_out_w = out_w; best_out_b = out_b;
         }
         double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         std::cout << "  Epoch " << std::setw(2) << ep << "/" << epochs
@@ -357,7 +380,6 @@ int main(int argc, char** argv) {
                   << " | " << std::setprecision(1) << sec << "s" << std::endl;
     }
 
-    // Quantize best weights into exact nnue::Network binary format
     nnue::Network net;
     for (int f = 0; f < INP; ++f) {
         for (int h = 0; h < HID; ++h) {
@@ -369,17 +391,19 @@ int main(int argc, char** argv) {
         int q = int(std::lround(best_ft_b[h] * float(nnue::QA)));
         net.ft_bias[h] = int16_t(std::clamp(q, -32000, 32000));
     }
-    for (int i = 0; i < OUT_W; ++i) {
-        int q = int(std::lround(best_out_w[i] * float(nnue::QB)));
-        net.out_weights[i] = int16_t(std::clamp(q, -32000, 32000));
+    for (int ob = 0; ob < N_OB; ++ob) {
+        for (int i = 0; i < OUT_W; ++i) {
+            int q = int(std::lround(best_out_w[ob * OUT_W + i] * float(nnue::QB)));
+            net.out_weights[ob][i] = int16_t(std::clamp(q, -127, 127));
+        }
+        net.out_bias[ob] = int32_t(std::lround(best_out_b[ob] * float(nnue::QA * nnue::QB)));
     }
-    net.out_bias = int32_t(std::lround(best_out_b * float(nnue::QA * nnue::QB)));
 
     if (!net.save(out_path)) {
-        std::cerr << "[train_nnue] Failed to save network to: " << out_path << std::endl;
+        std::cerr << "[train_nnue v4] Failed to save: " << out_path << std::endl;
         return 1;
     }
-    std::cout << "[train_nnue] Saved quantized SCReLU NNUE -> " << out_path
+    std::cout << "[train_nnue v4] Saved quantized King-Bucketed SCReLU NNUE -> " << out_path
               << " (best_val_loss=" << std::fixed << std::setprecision(6) << best_val_loss << ")" << std::endl;
     return 0;
 }
